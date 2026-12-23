@@ -1,0 +1,36 @@
+# Copy to config.toml (git-ignored) and adjust. All values here are synthetic.
+
+[issuer]
+name = "Test Person Synthetic"
+address = "Calle Falsa 123. Ciudad"
+
+[invoice]
+prefix = "TEST"
+
+# Known invoice used to calculate numbers: one number per calendar month.
+[invoice.reference]
+period = "2026-09"
+number = 23
+
+# Service rates in whole USD. Each rate applies from its period onwards
+# until a later rate starts.
+[[rates]]
+effective_from = "2026-04"
+amount = 1800
+
+[[rates]]
+effective_from = "2026-11"
+amount = 1925
+
+[paths]
+template = "templates/invoice_template.pdf"
+output_dir = "output"
+# Output file: <output_dir>/{year}/{output_label}{Month}.pdf
+output_label = "TestPerson"
+
+# Required for email workflows; replace with local addresses in config.toml.
+[email]
+sender = "facturacion@example.com"
+recipients = ["tesoreria@example.com", "contacto@example.com"]
+# Used by the Gmail test action and command.
+test_recipient = "prueba@example.com"

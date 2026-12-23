@@ -1,0 +1,21 @@
+references/
+output/
+*.[pP][dD][fF]
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+config.toml
+config.toml.*
+.pytest_cache/
+invoice-delivery*.sqlite3*
+
+# Local Gmail OAuth files, including downloads and copies.
+client.json
+client.json.*
+client_secret*.json*
+credentials.json
+credentials.json.*
+token.json
+token.json.*

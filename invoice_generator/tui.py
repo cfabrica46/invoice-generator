@@ -1,0 +1,470 @@
+import argparse
+import asyncio
+import sys
+from datetime import date
+from os.path import lexists
+from pathlib import Path
+
+from textual import events, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.content import Content
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Button, OptionList, Static
+from textual.widgets.option_list import Option
+
+from .billing import BillingPeriod
+from .config import Config, EmailConfig, load_preview_config, load_test_email_config
+from .delivery import ConfirmedRejection, DeliveryLog, DeliveryStatus, SimulatedTransport, Transport
+from .email_preview import build_email_preview
+from .errors import InvoiceError
+from .gmail import DEFAULT_OAUTH_DIR, GmailTransport
+from .invoice import build_invoice
+from .output import output_path
+from .pdf import render_invoice
+from .send_test import send_synthetic_test
+
+
+class ConfirmDelivery(ModalScreen[bool | None]):
+    BINDINGS = [Binding("escape", "cancel", "Cancelar")]
+
+    def __init__(
+        self, prompt: str, confirm_label: str = "Confirmar", alternate_label: str | None = None
+    ):
+        super().__init__()
+        self.prompt = prompt
+        self.confirm_label = confirm_label
+        self.alternate_label = alternate_label
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="confirmation") as dialog:
+            dialog.border_title = "◆ Confirmación"
+            dialog.border_subtitle = "Esc · Cancelar"
+            yield Static(self.prompt, markup=False)
+            layout = Vertical if self.alternate_label else Horizontal
+            with layout(classes="choices"):
+                yield Button("Cancelar", id="cancel")
+                yield Button(self.confirm_label, id="confirm", variant="primary")
+                if self.alternate_label:
+                    yield Button(self.alternate_label, id="confirm-pending")
+
+    def on_mount(self) -> None:
+        self.query_one("#cancel", Button).focus()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "cancel":
+            self.action_cancel()
+        else:
+            self.dismiss(event.button.id == "confirm")
+
+
+class InvoicePreviewApp(App[None]):
+    TITLE = "Correo de facturación"
+    BINDINGS = [
+        Binding("left", "change_year(-1)", "Año anterior"),
+        Binding("right", "change_year(1)", "Año siguiente"),
+        Binding("q", "quit", "Salir"),
+    ]
+    CSS_PATH = "tui.tcss"
+
+    def __init__(
+        self,
+        config: Config,
+        email: EmailConfig,
+        initial_period: BillingPeriod,
+        delivery_log: DeliveryLog,
+        transport: Transport | None = None,
+        *,
+        test_config: Path | None = None,
+        gmail_error: str | None = None,
+    ):
+        super().__init__()
+        self.config = config
+        self.email = email
+        self.initial_period = initial_period
+        self.year = initial_period.year
+        self.delivery_log = delivery_log
+        self.transport = transport
+        self.using_gmail = isinstance(transport, GmailTransport)
+        self.test_config = test_config
+        self.gmail_error = gmail_error
+        self.sending = False
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="banner"):
+            yield Static("█▀▀▀▀▀▀▀▀█\n█ ▀▄  ▄▀ █\n▀▀▀▀▀▀▀▀▀▀", id="envelope")
+            yield Static("FACTURAS [#ba9cff]//[/] Correo mensual", id="title")
+            yield Static(id="mode")
+        with Horizontal(id="workspace"):
+            yield OptionList(id="periods")
+            with VerticalScroll(id="preview-pane") as pane:
+                pane.border_title = "Vista previa"
+                yield Static(id="preview", markup=False)
+        with Horizontal(id="actions"):
+            yield Button("Generar factura", id="generate", variant="primary")
+            label = "Enviar factura" if self.using_gmail or self.gmail_error else "Simular envío"
+            yield Button(label, id="send", variant="primary", disabled=True)
+            if self.test_config is not None:
+                yield Button("Enviar prueba", id="send-test", disabled=not self.using_gmail)
+            yield Button("Registrar envío manual", id="record", disabled=True)
+            yield Button("Corregir registro", id="correct")
+            yield Button("Conciliar envío", id="reconcile")
+        yield Static(id="keys")
+
+    def on_descendant_focus(self, event: events.DescendantFocus) -> None:
+        if not isinstance(self.screen, ConfirmDelivery):
+            self._show_keys(event.widget.id)
+
+    def _show_keys(self, focus_id: str | None) -> None:
+        hint = {
+            "periods": "[b]↑↓[/] Mes",
+            "preview-pane": "[b]↑↓[/] Leer correo",
+        }.get(focus_id, "[b]Enter[/] Activar")
+        self.query_one("#keys", Static).update(
+            f"{hint}   [b]←→[/] Año   [b]Tab / Shift+Tab[/] Cambiar foco   [b]Q[/] Salir"
+        )
+
+    def on_mount(self) -> None:
+        self._show_year(self.initial_period.month - 1)
+        self.query_one("#periods", OptionList).focus()
+        self._show_keys("periods")
+
+    def _show_year(self, month_index: int) -> None:
+        periods = self.query_one("#periods", OptionList)
+        periods.border_title = f"◀  {self.year:04d}  ▶"
+        with periods.prevent(OptionList.OptionHighlighted):
+            months = (BillingPeriod(self.year, month) for month in range(1, 13))
+            periods.clear_options().add_options(
+                Option(f"{period.month:02d}  {period.month_name}", id=str(period))
+                for period in months
+            )
+            periods.highlighted = month_index
+        self._show_preview(BillingPeriod(self.year, month_index + 1))
+
+    def action_change_year(self, offset: int) -> None:
+        if isinstance(self.screen, ConfirmDelivery):
+            return
+        year = self.year + offset
+        if 1 <= year <= 9999:
+            periods = self.query_one("#periods", OptionList)
+            self.year = year
+            self._show_year(periods.highlighted or 0)
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        self._show_preview(BillingPeriod.parse(event.option_id))
+
+    def _selected_period(self) -> BillingPeriod:
+        periods = self.query_one("#periods", OptionList)
+        return BillingPeriod(self.year, (periods.highlighted or 0) + 1)
+
+    def _show_preview(self, period: BillingPeriod) -> None:
+        preview = build_email_preview(self.config, period)
+        attachment_status = preview.attachment_error or "PDF disponible."
+        can_correct = False
+        can_reconcile = False
+        status_color = "#ff889e"
+        try:
+            record = self.delivery_log.record(period)
+        except InvoiceError as error:
+            record_available = False
+            delivery_status = str(error)
+        else:
+            record_available = record is None
+            can_correct = record is not None and record.manual_revision is not None
+            can_reconcile = record is not None and record.status is DeliveryStatus.UNVERIFIED
+            delivery_status = f"Estado: {record.status if record else 'Pendiente'}."
+            status_color = "#74e9ad" if record and record.status is DeliveryStatus.SENT else "#ffd580"
+            if can_correct:
+                delivery_status += " Registro manual."
+            elif can_reconcile:
+                delivery_status += " Reintento bloqueado."
+
+        can_act = record_available and not self.sending
+        send_available = self.transport is not None and can_act and not preview.attachment_error
+        generate_button = self.query_one("#generate", Button)
+        generate_button.display = not lexists(preview.attachment)
+        generate_button.disabled = self.sending
+        self.query_one("#send", Button).disabled = not send_available
+        if self.test_config is not None:
+            self.query_one("#send-test", Button).disabled = self.sending or not self.using_gmail
+        record_button = self.query_one("#record", Button)
+        record_button.disabled = not can_act
+        record_button.display = not (can_correct or can_reconcile)
+        correct_button = self.query_one("#correct", Button)
+        correct_button.display = can_correct
+        correct_button.disabled = self.sending
+        reconcile_button = self.query_one("#reconcile", Button)
+        reconcile_button.display = can_reconcile
+        reconcile_button.disabled = self.sending
+        if self.using_gmail:
+            mode = "[#ffd580]◆ GMAIL · REAL[/]"
+        elif self.transport is not None:
+            mode = "[#70eaff]◇ SIMULACIÓN[/]"
+        else:
+            mode = "◇ MANUAL"
+        self.query_one("#mode", Static).update("ENVIANDO…  " + mode if self.sending else mode)
+        details = Content.assemble(
+            (f"Período: {period}   ", "bold #70eaff"),
+            (delivery_status + "\n", f"bold {status_color}"),
+            (attachment_status, "#ff889e" if preview.attachment_error else "#74e9ad"),
+        )
+        if self.sending:
+            details += "\nSi se abre el navegador, autoriza la cuenta configurada."
+        elif not send_available:
+            details += " Envío no disponible."
+        if self.gmail_error:
+            details += f"\nGmail no disponible: {self.gmail_error}"
+        self.query_one("#preview", Static).update(details + Content.assemble(
+            ("\nAdjunto: ", "bold #ba9cff"), (str(preview.attachment), "#bdc6e5"),
+            ("\n\nDe: ", "bold #ba9cff"), self.email.sender,
+            ("\nPara: ", "bold #ba9cff"), ", ".join(self.email.recipients),
+            ("\nAsunto: ", "bold #ba9cff"), (preview.subject, "bold"),
+            "\n\n", preview.body,
+        ))
+        self.query_one("#preview-pane", VerticalScroll).scroll_home(animate=False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        action = event.button.id
+        if self.sending:
+            return
+        if action == "send-test":
+            self._confirm_test()
+            return
+        if action not in ("generate", "send", "record", "correct", "reconcile"):
+            return
+        period = self._selected_period()
+        if action == "reconcile":
+            self._confirm_reconciliation(period)
+            return
+        revision = None
+        confirm_label = "Confirmar"
+        if action == "generate":
+            confirm_label = "Generar"
+            prompt = f"¿Generar la factura de {period.month_name} ({period}) con fecha de hoy?"
+        elif action == "correct":
+            try:
+                record = self.delivery_log.record(period)
+                if record is None or record.manual_revision is None:
+                    raise InvoiceError(f"No hay un registro manual que corregir para {period}.")
+            except InvoiceError as error:
+                self.notify(str(error), severity="error")
+                self._show_preview(period)
+                return
+            revision = record.manual_revision
+            confirm_label = "Volver a Pendiente"
+            if self.transport is None or self.using_gmail:
+                prompt = (
+                    f"Revisa Enviados en {self.email.sender}. "
+                    f"Confirma solo si sabes que el correo de {period} no se envió. "
+                    "Si aún tienes dudas, cancela."
+                )
+            else:
+                prompt = f"¿Volver a marcar {period} como Pendiente en el registro de simulación?"
+        elif action == "record":
+            prompt = f"¿Registrar {period} como enviado manualmente?"
+            if self.transport is not None and not self.using_gmail:
+                prompt += "\nSe guardará en el registro de simulación."
+        elif self.using_gmail:
+            confirm_label = "Enviar"
+            prompt = (
+                f"¿Enviar «Factura Mes {period.month_name}» ({period}) con su PDF?\n"
+                f"De: {self.email.sender}\nPara: {', '.join(self.email.recipients)}"
+            )
+        else:
+            prompt = f"¿Simular el envío de «Factura Mes {period.month_name}» ({period})?"
+        self.push_screen(
+            ConfirmDelivery(prompt, confirm_label),
+            lambda confirmed: self._finish_confirmation(period, action, confirmed, revision),
+        )
+
+    def _finish_confirmation(
+        self, period: BillingPeriod, action: str, confirmed: bool | None, revision: int | None
+    ) -> None:
+        if not confirmed:
+            return
+        if action == "send" and self.using_gmail:
+            self.sending = True
+            self._show_preview(period)
+            self._send_via_gmail(period)
+            return
+        try:
+            if action == "generate":
+                target = output_path(self.config, period)
+                if lexists(target):
+                    self.notify(f"Ya existe un archivo para {period}.", severity="warning")
+                else:
+                    invoice = build_invoice(self.config, period, date.today())
+                    render_invoice(invoice, self.config, self.config.template_path, target)
+                    self.notify(f"Factura generada para {period}.")
+            elif revision is not None:
+                self.delivery_log.correct_manual(period, revision)
+                self.notify(f"Registro corregido: {period} está Pendiente.")
+            elif action == "record":
+                self.delivery_log.record_manual(period)
+                self.notify(f"{period} registrado como Enviado.")
+            elif action == "send" and self.transport is not None:
+                preview = build_email_preview(self.config, period)
+                status = self.delivery_log.send(period, self.email, preview, self.transport)
+                self.notify(
+                    f"{period}: {status}.",
+                    severity="warning" if status is DeliveryStatus.UNVERIFIED else "information",
+                )
+        except InvoiceError as error:
+            self.notify(str(error), severity="error")
+        self._show_preview(period)
+        self.query_one("#periods", OptionList).focus()
+
+    def _confirm_reconciliation(self, period: BillingPeriod) -> None:
+        try:
+            attempt_id = self.delivery_log.review_attempt(period)
+        except InvoiceError as error:
+            self.notify(str(error), severity="error")
+            self._show_preview(period)
+            return
+        if self.transport is not None and not self.using_gmail:
+            prompt = f"¿Qué resultado quieres registrar para {period} en la simulación?"
+        else:
+            prompt = (
+                f"Revisa Enviados en {self.email.sender}.\n"
+                f"Busca «Factura Mes {period.month_name}» ({period}) y comprueba "
+                "los destinatarios y el adjunto. Vuelve a Pendiente solo si "
+                "confirmas que no se envió. Si tienes dudas, cancela."
+            )
+        self.push_screen(
+            ConfirmDelivery(prompt, "Marcar Enviado", "Volver a Pendiente"),
+            lambda sent: self._finish_reconciliation(period, attempt_id, sent),
+        )
+
+    def _finish_reconciliation(
+        self, period: BillingPeriod, attempt_id: str, sent: bool | None
+    ) -> None:
+        if sent is None:
+            return
+        try:
+            self.delivery_log.reconcile(period, attempt_id, sent)
+        except InvoiceError as error:
+            self.notify(str(error), severity="error")
+        else:
+            self.notify(f"Envío conciliado: {period} está {'Enviado' if sent else 'Pendiente'}.")
+        self._show_preview(period)
+        self.query_one("#periods", OptionList).focus()
+
+    def _confirm_test(self) -> None:
+        if self.test_config is None or not self.using_gmail:
+            return
+        try:
+            email = load_test_email_config(self.test_config)
+        except InvoiceError as error:
+            self.notify(f"{error}. Revisa [email].test_recipient.", severity="error")
+            return
+        prompt = (
+            "¿Enviar un correo de prueba con un PDF sintético?\n"
+            f"De: {email.sender}\nPara: {email.recipients[0]}"
+        )
+        self.push_screen(
+            ConfirmDelivery(prompt, "Enviar prueba"),
+            lambda confirmed: self._start_test(email) if confirmed else None,
+        )
+
+    def _start_test(self, email: EmailConfig) -> None:
+        self.sending = True
+        self._show_preview(self._selected_period())
+        self._send_test_via_gmail(email)
+
+    @work
+    async def _send_test_via_gmail(self, email: EmailConfig) -> None:
+        try:
+            message_id = await asyncio.to_thread(send_synthetic_test, email, self.transport)
+        except ConfirmedRejection as error:
+            self.notify(f"No se envió el correo de prueba: {error}", severity="error")
+        except Exception:
+            self.notify(
+                f"Resultado de la prueba por verificar. Revisa Enviados en {email.sender} "
+                "antes de repetirla.",
+                severity="warning",
+            )
+        else:
+            self.notify(f"Gmail aceptó el correo de prueba. ID: {message_id}")
+        finally:
+            self.sending = False
+            self._show_preview(self._selected_period())
+            self.query_one("#periods", OptionList).focus()
+
+    @work
+    async def _send_via_gmail(self, period: BillingPeriod) -> None:
+        try:
+            preview = build_email_preview(self.config, period)
+            status = await asyncio.to_thread(
+                self.delivery_log.send, period, self.email, preview, self.transport
+            )
+        except InvoiceError as error:
+            self.notify(str(error), severity="error")
+        else:
+            if status is DeliveryStatus.UNVERIFIED:
+                self.notify(
+                    f"{period}: {status}. Revisa Enviados en {self.email.sender}.",
+                    severity="warning",
+                )
+            else:
+                self.notify(f"{period}: {status}.")
+        finally:
+            self.sending = False
+            self._show_preview(self._selected_period())
+            self.query_one("#periods", OptionList).focus()
+
+    async def action_quit(self) -> None:
+        if self.sending:
+            self.notify("Espera a que termine el envío antes de salir.", severity="warning")
+        else:
+            await super().action_quit()
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Vista previa y registro del correo de facturación")
+    parser.add_argument("--config", type=Path, default=Path("config.toml"))
+    parser.add_argument("--period", help="Período inicial YYYY-MM (por defecto, el mes actual)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--simulate", action="store_true", help="Simular envíos en un registro separado")
+    mode.add_argument(
+        "--gmail", type=Path, metavar="DIRECTORIO_OAUTH",
+        help=f"Usar otro directorio OAuth (por defecto: {DEFAULT_OAUTH_DIR})",
+    )
+    args = parser.parse_args(argv)
+    try:
+        config, email = load_preview_config(args.config)
+        period = (
+            BillingPeriod.parse(args.period)
+            if args.period is not None
+            else BillingPeriod.from_date(date.today())
+        )
+        gmail_error = None
+        if args.simulate:
+            transport = SimulatedTransport()
+        elif args.gmail:
+            transport = GmailTransport(args.gmail)
+        else:
+            try:
+                transport = GmailTransport(DEFAULT_OAUTH_DIR)
+            except InvoiceError as error:
+                transport = None
+                gmail_error = str(error)
+        log_name = "invoice-delivery-simulated.sqlite3" if args.simulate else "invoice-delivery.sqlite3"
+        log = DeliveryLog(args.config.resolve().with_name(log_name))
+    except InvoiceError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 2
+    InvoicePreviewApp(
+        config, email, period, log, transport,
+        test_config=None if args.simulate else args.config,
+        gmail_error=gmail_error,
+    ).run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

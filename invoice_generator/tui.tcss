@@ -1,0 +1,124 @@
+$ink: #101329;
+$arcade-panel: #191e39;
+$cyan: #70eaff;
+$violet: #ba9cff;
+$paper: #eef1ff;
+
+Screen {
+    background: $ink;
+    color: $paper;
+}
+#banner {
+    height: 3;
+    padding: 0 2;
+    align-vertical: middle;
+}
+#envelope {
+    width: 12;
+    color: $cyan;
+}
+#title, #mode {
+    height: 3;
+    content-align-vertical: middle;
+    text-style: bold;
+    width: 1fr;
+}
+#mode {
+    width: auto;
+    color: $violet;
+}
+#workspace {
+    padding: 0 1;
+}
+#periods, #preview-pane, #confirmation {
+    background: $arcade-panel;
+    border: solid #777eb4;
+    border-title-color: $paper;
+    border-title-style: bold;
+    scrollbar-size-vertical: 1;
+    scrollbar-color: $violet;
+    scrollbar-background: $ink;
+}
+#periods:focus, #preview-pane:focus {
+    border: double $cyan;
+    border-title-color: $cyan;
+}
+#periods {
+    width: 21;
+    height: 100%;
+    border-title-align: center;
+    margin-right: 1;
+    padding: 0 1;
+}
+#periods > .option-list--option-highlighted {
+    background: $violet;
+    color: $ink;
+    text-style: bold;
+}
+#periods:focus > .option-list--option-highlighted {
+    background: $cyan;
+    color: $ink;
+}
+#preview-pane {
+    width: 1fr;
+    padding: 0 1;
+}
+#actions, .choices {
+    height: auto;
+    align-horizontal: center;
+}
+#actions Button {
+    margin: 0;
+}
+#correct, #reconcile {
+    display: none;
+}
+Button {
+    background: #343c66;
+    color: $paper;
+    border: tall #495487;
+    margin: 0 1;
+    text-style: bold;
+}
+Button.-primary {
+    background: $violet;
+    border: tall #9071d8;
+    color: $ink;
+}
+Button:disabled {
+    background: $arcade-panel;
+    border: tall #292f51;
+    color: #a1accf;
+    opacity: 1;
+}
+Button:focus, Button:hover:enabled {
+    background: $cyan;
+    border: tall #46a5ce;
+    color: $ink;
+    text-style: bold underline;
+}
+#keys {
+    background: $arcade-panel;
+    color: $cyan;
+    text-align: center;
+}
+ConfirmDelivery {
+    background: $ink 80%;
+    align: center middle;
+}
+#confirmation {
+    width: 58;
+    max-width: 100%;
+    height: auto;
+    max-height: 100%;
+    padding: 1 2;
+    border: double $violet;
+    border-subtitle-color: $cyan;
+}
+.choices {
+    margin-top: 1;
+}
+#confirmation Vertical Button {
+    width: 100%;
+    margin: 0;
+}
