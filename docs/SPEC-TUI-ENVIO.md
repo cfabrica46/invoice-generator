@@ -8,6 +8,9 @@ explícita. Después del MVP se añadió **Generar factura** para períodos sin 
 La CLI sigue disponible para personalizar los datos de la factura. La
 programación de envíos queda fuera de alcance.
 
+El flujo de recibos por honorarios posteriores al cobro tiene su propia
+[especificación y roadmap](SPEC-TUI-RHE.md).
+
 ## Reglas de envío
 
 - El período `YYYY-MM` determina el mes del mensaje y la ruta del adjunto. La TUI

@@ -102,7 +102,34 @@ Button:focus, Button:hover:enabled {
     color: $cyan;
     text-align: center;
 }
-ConfirmDelivery {
+#documents {
+    height: 1;
+    margin: 0 1;
+}
+#document-status {
+    width: 1fr;
+    content-align: center middle;
+}
+#receipt {
+    height: 1;
+    min-height: 1;
+    border: none;
+    margin: 0;
+}
+#receipt-error, #sol-error {
+    color: #ff889e;
+}
+#source:focus, #amount:focus {
+    border: tall $cyan;
+}
+ReceiptDialog .choices Button {
+    min-width: 14;
+}
+SolDialog Button, #assist-sol {
+    width: 100%;
+    margin: 0;
+}
+ConfirmDelivery, ReceiptDialog, SolDialog {
     background: $ink 80%;
     align: center middle;
 }

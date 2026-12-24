@@ -34,3 +34,13 @@ sender = "facturacion@example.com"
 recipients = ["tesoreria@example.com", "contacto@example.com"]
 # Used by the Gmail test action and command.
 test_recipient = "prueba@example.com"
+
+# Optional: edit and uncomment for assisted RHE drafts in SUNAT SOL.
+# The supported case is Sin documento, Al contado, paid in full.
+# [rhe]
+# recipient = "CLIENTE DE PRUEBA - DIRECCION DE PRUEBA"
+# description = "DESARROLLO DE SOFTWARE"
+# observation = ""
+# currency = "USD"
+# clause = "A"
+# payment_method = "Depósito en Cuenta"

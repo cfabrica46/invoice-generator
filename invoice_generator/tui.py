@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import sys
+import webbrowser
 from datetime import date
 from os.path import lexists
 from pathlib import Path
@@ -11,7 +12,7 @@ from textual.binding import Binding
 from textual.content import Content
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, OptionList, Static
+from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .billing import BillingPeriod
@@ -23,7 +24,10 @@ from .gmail import DEFAULT_OAUTH_DIR, GmailTransport
 from .invoice import build_invoice
 from .output import output_path
 from .pdf import render_invoice
+from .rhe import Receipt, archive_receipt, read_receipt, receipt_path
 from .send_test import send_synthetic_test
+from .sol import today_in_peru
+from .sol_tui import SolDialog
 
 
 class ConfirmDelivery(ModalScreen[bool | None]):
@@ -63,11 +67,120 @@ class ConfirmDelivery(ModalScreen[bool | None]):
             self.dismiss(event.button.id == "confirm")
 
 
+class ReceiptDialog(ModalScreen[bool]):
+    BINDINGS = [Binding("escape", "cancel", "Cancelar")]
+
+    def __init__(self, period: BillingPeriod, target: Path, receipt: Receipt | None, config_path: Path):
+        super().__init__()
+        self.period = period
+        self.target = target
+        self.receipt = receipt
+        self.config_path = config_path
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="confirmation") as dialog:
+            dialog.border_title = "◆ Recibo por honorarios"
+            dialog.border_subtitle = "Esc · Cancelar"
+            yield Static(
+                f"Servicio: {self.period.month_name} ({self.period})\nDestino: {self.target}",
+                markup=False,
+            )
+            if self.receipt:
+                yield Static(self._details(self.receipt), markup=False)
+            else:
+                yield Static(
+                    "Destino ocupado. Revisa el archivo antes de importar."
+                    if lexists(self.target) else
+                    "Sin PDF local. Si ya emitiste el recibo, recupéralo en SOL."
+                )
+                yield Input(placeholder="Shift+Tab · Pega la ruta del PDF de SOL", id="source")
+                yield Static(id="receipt-error", markup=False)
+            with Horizontal(classes="choices"):
+                yield Button("Cancelar", id="cancel")
+                if not self.receipt:
+                    yield Button("Importar PDF", id="import-pdf", variant="primary")
+                    yield Button("Abrir SUNAT", id="sunat")
+            if not self.receipt:
+                if self.period.start > today_in_peru():
+                    yield Static("SOL no permite consultar fechas futuras.")
+                else:
+                    yield Button("Consultar en SOL y preparar RHE", id="assist-sol")
+
+    def on_mount(self) -> None:
+        self.query_one("#cancel", Button).focus()
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+    @staticmethod
+    def _details(receipt: Receipt) -> str:
+        return (
+            f"\nRHE: {receipt.number} · Emisión: {receipt.issued:%d/%m/%Y}\n"
+            f"Receptor: {receipt.recipient}\n"
+            f"Honorarios: {receipt.currency} {receipt.amount:,.2f}"
+        )
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self._review()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "cancel":
+            self.action_cancel()
+        elif event.button.id == "sunat":
+            url = "https://www.sunat.gob.pe/ol-ti-itrheopciones/RHESunat.htm"
+            if not webbrowser.open(url):
+                self.query_one("#receipt-error", Static).update(f"Abre en tu navegador: {url}")
+        elif event.button.id == "assist-sol":
+            self.app.push_screen(
+                SolDialog(self.period, self.config_path, self.target), self._confirm_receipt
+            )
+        else:
+            self._review()
+
+    def _review(self) -> None:
+        source = self.query_one("#source", Input)
+        try:
+            if lexists(self.target):
+                raise InvoiceError("Destino ocupado. No se reemplazará el archivo.")
+            receipt = read_receipt(Path(source.value.strip()).expanduser())
+        except InvoiceError as error:
+            self.query_one("#receipt-error", Static).update(str(error))
+            source.focus()
+            return
+        except RuntimeError:
+            self.query_one("#receipt-error", Static).update("Revisa la ruta del archivo.")
+            source.focus()
+            return
+        self._confirm_receipt(receipt)
+
+    def _confirm_receipt(self, receipt: Receipt | None) -> None:
+        if receipt is None:
+            return
+        prompt = (
+            f"¿Archivar para el servicio de {self.period.month_name} ({self.period})?\n"
+            f"{self._details(receipt)}\n\nDestino: {self.target}"
+        )
+        self.app.push_screen(
+            ConfirmDelivery(prompt, "Archivar"),
+            lambda confirmed: self._save(receipt) if confirmed else None,
+        )
+
+    def _save(self, receipt: Receipt) -> None:
+        try:
+            archive_receipt(receipt, self.target)
+        except InvoiceError as error:
+            self.query_one("#receipt-error", Static).update(str(error))
+        else:
+            self.dismiss(True)
+
+
 class InvoicePreviewApp(App[None]):
     TITLE = "Correo de facturación"
     BINDINGS = [
         Binding("left", "change_year(-1)", "Año anterior"),
         Binding("right", "change_year(1)", "Año siguiente"),
+        Binding("r", "receipt", "Recibo por honorarios"),
         Binding("q", "quit", "Salir"),
     ]
     CSS_PATH = "tui.tcss"
@@ -82,9 +195,11 @@ class InvoicePreviewApp(App[None]):
         *,
         test_config: Path | None = None,
         gmail_error: str | None = None,
+        config_path: Path = Path("config.toml"),
     ):
         super().__init__()
         self.config = config
+        self.config_path = config_path
         self.email = email
         self.initial_period = initial_period
         self.year = initial_period.year
@@ -114,10 +229,13 @@ class InvoicePreviewApp(App[None]):
             yield Button("Registrar envío manual", id="record", disabled=True)
             yield Button("Corregir registro", id="correct")
             yield Button("Conciliar envío", id="reconcile")
+        with Horizontal(id="documents"):
+            yield Static(id="document-status", markup=False)
+            yield Button("R · Recibo por honorarios", id="receipt")
         yield Static(id="keys")
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
-        if not isinstance(self.screen, ConfirmDelivery):
+        if not isinstance(self.screen, ModalScreen):
             self._show_keys(event.widget.id)
 
     def _show_keys(self, focus_id: str | None) -> None:
@@ -147,7 +265,7 @@ class InvoicePreviewApp(App[None]):
         self._show_preview(BillingPeriod(self.year, month_index + 1))
 
     def action_change_year(self, offset: int) -> None:
-        if isinstance(self.screen, ConfirmDelivery):
+        if isinstance(self.screen, ModalScreen):
             return
         year = self.year + offset
         if 1 <= year <= 9999:
@@ -164,6 +282,7 @@ class InvoicePreviewApp(App[None]):
 
     def _show_preview(self, period: BillingPeriod) -> None:
         preview = build_email_preview(self.config, period)
+        self._show_documents(period, preview.attachment_error, preview.attachment)
         attachment_status = preview.attachment_error or "PDF disponible."
         can_correct = False
         can_reconcile = False
@@ -228,9 +347,51 @@ class InvoicePreviewApp(App[None]):
         ))
         self.query_one("#preview-pane", VerticalScroll).scroll_home(animate=False)
 
+    def _show_documents(self, period: BillingPeriod, error: str | None, attachment: Path) -> None:
+        invoice = ("Disponible", "#74e9ad")
+        if error:
+            if lexists(attachment):
+                invoice = ("No se puede leer", "#ff889e")
+            else:
+                invoice = ("No encontrada", "#ffd580")
+        self.receipt = None
+        target = receipt_path(self.config, period)
+        status = ("Sin PDF local", "#ffd580")
+        if lexists(target):
+            try:
+                self.receipt = read_receipt(target)
+            except InvoiceError:
+                status = ("No se puede leer", "#ff889e")
+            else:
+                status = ("PDF disponible", "#74e9ad")
+        self.query_one("#document-status", Static).update(
+            Content.assemble("Factura: ", invoice, "  RHE: ", status)
+        )
+        self.query_one("#receipt", Button).disabled = self.sending
+
+    def action_receipt(self) -> None:
+        if self.sending or isinstance(self.screen, ModalScreen):
+            return
+        period = self._selected_period()
+        self._show_preview(period)
+        self.push_screen(
+            ReceiptDialog(period, receipt_path(self.config, period), self.receipt, self.config_path),
+            self._finish_receipt,
+        )
+
+    def _finish_receipt(self, saved: bool) -> None:
+        period = self._selected_period()
+        self._show_preview(period)
+        self.query_one("#periods", OptionList).focus()
+        if saved:
+            self.notify(f"RHE archivado para {period}.")
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = event.button.id
         if self.sending:
+            return
+        if action == "receipt":
+            self.action_receipt()
             return
         if action == "send-test":
             self._confirm_test()
@@ -462,6 +623,7 @@ def main(argv=None) -> int:
         config, email, period, log, transport,
         test_config=None if args.simulate else args.config,
         gmail_error=gmail_error,
+        config_path=args.config,
     ).run()
     return 0
 

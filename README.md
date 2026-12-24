@@ -126,6 +126,97 @@ registro; esos períodos quedarán bloqueados también en modo Gmail.
    su identificador quedó guardado en SQLite. Si el estado es **Por verificar**,
    concílialo antes de intentar otro envío de ese período.
 
+### Archivar un recibo por honorarios
+
+1. Selecciona el **mes del servicio**, aunque hayas cobrado en otro mes.
+   Pulsa **R** para abrir **Recibo por honorarios**. La factura puede faltar.
+2. Si necesitas recuperar el PDF, usa **Abrir SUNAT** y busca el recibo en
+   **Consulta de emisores → Avanzada → Por rango de fechas**. Usa las fechas
+   de emisión. Abre el número y elige **Descargar en Formato PDF**. Si la
+   opción no aparece, amplía la ventana del navegador.
+3. Desde **Cancelar**, pulsa **Shift+Tab** para pegar la ruta del PDF y
+   pulsa **Enter** o **Importar PDF**.
+   Revisa el número, fecha, receptor, moneda, honorarios y período. Confirma
+   con **Archivar** o cancela con **Esc**.
+
+La TUI comprueba el formato del recibo de SOL, no su validez tributaria.
+Copia el PDF sin modificarlo a `output/{año}/RH-ACID-{Mes}.pdf` dentro del
+directorio de salida configurado. No reemplaza archivos ni adjunta el RHE
+al correo de la factura. La importación guarda el archivo incluso si el
+envío de correo está en modo simulación.
+
+### Consultar en SOL y preparar el RHE
+
+Se necesita Google Chrome y Playwright (`.venv/bin/python -m pip install -r requirements.txt`).
+Para preparar borradores, copia el bloque `[rhe]` de `config.example.toml`
+a `config.toml`, quita los `#` y sustituye los datos sintéticos. Pon el
+nombre y dirección del receptor en `recipient` y usa para `payment_method`
+la etiqueta exacta de SOL. No incluyas credenciales.
+
+1. Elige el mes del **servicio** y pulsa **R → Consultar en SOL y preparar RHE**.
+   La consulta usa el portal real aunque el correo esté en simulación. Inicia
+   sesión en la ventana de Chrome cuando SUNAT lo pida.
+2. Revisa en Chrome todas las páginas de emitidos desde el día 1 del mes
+   elegido hasta hoy (hora de Lima). Para intervalos largos, la TUI consulta
+   tramos consecutivos de hasta 90 días. Si encuentras el RHE, abre su
+   número y elige **Descargar en Formato PDF** en esa misma pestaña.
+   Espera la confirmación de archivo en la TUI.
+3. Solo si descartaste todos los resultados del tramo, pulsa **Revisé:
+   ninguno corresponde**. Tras el último tramo, revisa el receptor, servicio,
+   pago, moneda, fecha e inciso. Escribe el importe cobrado sin separador de
+   miles (ejemplo: `1234.50`) y pulsa **Preparar hasta Preliminar**.
+4. Comprueba el borrador en SOL. El asistente se detiene antes de **Emitir
+   recibo**. Si decides emitir, pulsa tú **Emitir recibo** y descarga el PDF
+   oficial en la misma pestaña. Deja el detalle abierto hasta que la TUI
+   muestre los datos del PDF. **Esc** cierra Chrome durante la asistencia.
+
+La captura asistida está verificada al recuperar un RHE existente. Tras una
+nueva emisión está pendiente de validación real. Chrome conserva la descarga
+original. La TUI comprueba el número y, si se preparó un borrador, también
+la fecha, receptor, moneda e importe. Solo **Archivar** copia el PDF al mes
+que confirmes. Si cancelas, puedes importar la descarga después.
+
+Si no aparece la confirmación, hay varias descargas o se cierra Chrome,
+usa **Importar PDF** con el archivo correcto. Si no lo tienes, busca el
+comprobante desde **Consulta de emisores**. No emitas otro por un fallo de
+descarga.
+
+El asistente cubre servicios no gratuitos, sin documento, al contado y con
+pago total. Si SOL pide elegir retención, cambia el neto o no se reconoce la
+pantalla, revisa el caso en el portal. La ausencia de un PDF local no implica
+que falte emitir. La opción **Abrir SUNAT** permite el recorrido manual.
+
+#### Inicio de sesión opcional con el Llavero de macOS
+
+Para automatizar el acceso con DNI en **Consultar en SOL y preparar RHE**,
+ejecuta una vez en tu Terminal:
+
+```sh
+/usr/bin/security add-generic-password -U -s invoice-generator.sunat-sol -a login -T "" -w
+```
+
+Cuando la Terminal pida la contraseña, escribe **los ocho dígitos del DNI,
+dos puntos y la Clave SOL**, sin espacios adicionales. Repite el mismo valor
+si pide confirmación. La entrada es oculta. Deja `-w` al final del comando:
+no escribas el valor en la línea de comandos, en el TOML ni en el chat.
+Para cambiar la clave, repite el comando.
+
+La TUI consulta esa entrada solo al reconocer la pantalla de acceso de
+SUNAT. macOS puede pedir autorización; usa **Permitir** para ese acceso.
+Cuando se rellenen ambos campos, **marca la casilla de verificación de
+SUNAT en Chrome** y completa el desafío si aparece. El asistente espera
+la verificación y pulsa **Iniciar sesión** por ti. La aplicación usa los
+datos en memoria y hace un intento por apertura de módulo.
+Si el Llavero no está disponible, el formulario cambió, se activó
+la depuración (`DEBUG` o `PWDEBUG`) o SUNAT requiere otro paso, continúa
+manualmente en Chrome. **Abrir SUNAT** siempre usa el navegador habitual.
+
+Para desactivar el acceso automático, elimina solo esta entrada:
+
+```sh
+/usr/bin/security delete-generic-password -s invoice-generator.sunat-sol -a login
+```
+
 ### Resolver un envío Por verificar
 
 1. En el período afectado, abre **Conciliar envío**. Si el intento sigue en

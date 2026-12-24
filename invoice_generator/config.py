@@ -28,6 +28,36 @@ class EmailConfig:
     recipients: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class RheConfig:
+    recipient: str
+    description: str
+    observation: str
+    currency: str
+    clause: str
+    payment_method: str
+
+
+def load_rhe_config(path: Path) -> RheConfig:
+    rhe = _section(_load_toml(path), "rhe")
+    recipient = _text(rhe, "recipient", "rhe")
+    description = _text(rhe, "description", "rhe")
+    observation = rhe.get("observation", "")
+    currency = rhe.get("currency", "USD")
+    clause = rhe.get("clause", "A")
+    if not 2 <= len(recipient) <= 100:
+        raise InvoiceError("rhe.recipient debe tener entre 2 y 100 caracteres.")
+    if not 6 <= len(description) <= 500:
+        raise InvoiceError("rhe.description debe tener entre 6 y 500 caracteres.")
+    if not isinstance(observation, str) or len(observation) > 500:
+        raise InvoiceError("rhe.observation debe ser texto de hasta 500 caracteres.")
+    if currency not in ("USD", "PEN") or clause not in ("A", "B"):
+        raise InvoiceError("Revisa rhe.currency (USD/PEN) y rhe.clause (A/B).")
+    return RheConfig(
+        recipient, description, observation, currency, clause, _text(rhe, "payment_method", "rhe")
+    )
+
+
 def _load_toml(path: Path) -> dict:
     try:
         with path.open("rb") as handle:

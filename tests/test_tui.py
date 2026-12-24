@@ -1,11 +1,12 @@
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
 import pymupdf
 import pytest
-from textual.widgets import Button, Static
+from textual.widgets import Button, Input, Static
 
 from invoice_generator.billing import BillingPeriod
 from invoice_generator.cli import main as generate_invoice
@@ -13,6 +14,8 @@ from invoice_generator.config import load_config, load_preview_config
 from invoice_generator.delivery import DeliveryLog, DeliveryStatus, SimulatedTransport
 from invoice_generator.errors import InvoiceError
 from invoice_generator.output import output_path
+from invoice_generator.rhe import receipt_path
+from invoice_generator import sol_tui
 from invoice_generator.tui import ConfirmDelivery, InvoicePreviewApp, main
 
 EXAMPLE_CONFIG = Path(__file__).resolve().parents[1] / "config.example.toml"
@@ -46,11 +49,14 @@ def test_preview_follows_keyboard_selection(tmp_path, settings):
         )
         async with app.run_test(size=(80, 24)) as pilot:
             preview = app.query_one("#preview", Static)
+            documents = app.query_one("#document-status", Static)
+            assert "Factura: No encontrada" in str(documents.render())
             assert "Factura Mes Octubre" in str(preview.render())
 
             await pilot.press("down")
             text = str(preview.render())
             assert "Período: 2026-11" in text
+            assert "Factura: Disponible" in str(documents.render())
             assert "De: facturacion@example.com" in text
             assert "Para: tesoreria@example.com, contacto@example.com" in text
             assert "Asunto: Factura Mes Noviembre" in text
@@ -62,6 +68,7 @@ def test_preview_follows_keyboard_selection(tmp_path, settings):
             await pilot.press("down")
             text = str(preview.render())
             assert f"Adjunto: {december}" in text
+            assert "Factura: No se puede leer" in str(documents.render())
             assert "No se puede leer el PDF adjunto." in text
             assert "Envío no disponible" in text
             assert not app.query_one("#generate", Button).display
@@ -74,6 +81,158 @@ def test_preview_follows_keyboard_selection(tmp_path, settings):
             assert "Envío no disponible" in text
 
     asyncio.run(check_preview())
+
+
+@pytest.mark.parametrize("size", [(80, 24), (120, 36)])
+def test_receipt_import(tmp_path, settings, receipt_pdf, size):
+    config, email = settings
+    period = BillingPeriod(2026, 11)
+    target = config.output_dir / "2026" / "RH-ACID-Noviembre.pdf"
+    source = receipt_pdf("descarga [1].pdf")
+    other = receipt_pdf("descarga [2].pdf", number="83")
+    original = source.read_bytes()
+    log = DeliveryLog(tmp_path / "log.sqlite3")
+
+    async def check():
+        app = InvoicePreviewApp(config, email, period, log, SimulatedTransport())
+        async with app.run_test(size=size) as pilot:
+            assert app.query_one("#receipt").region.right <= size[0]
+            await pilot.press("r")
+            assert app.focused.id == "cancel"
+            assert app.screen.query_one("#source", Input).value == ""
+            await pilot.press("escape")
+            await pilot.click("#receipt")
+            field = app.screen.query_one("#source", Input)
+            await pilot.press("shift+tab")
+            assert app.focused is field
+            field.value = str(source)
+            await pilot.press("enter")
+            for value in ("Noviembre (2026-11)", "E001-82", "15/12/2026",
+                          "CLIENTE [A] DE PRUEBA", "USD 1,000.25"):
+                assert value in app.screen.prompt
+            assert app.focused.id == "cancel"
+            await pilot.press("escape")
+            assert not target.exists()
+            await pilot.click("#import-pdf")
+            await pilot.press("tab", "enter")
+            assert target.read_bytes() == source.read_bytes() == original
+            assert other.read_bytes() != original
+            assert "RHE: PDF disponible" in str(app.query_one("#document-status", Static).render())
+            assert not output_path(config, period).exists()
+            assert log.status(period) is None
+            await pilot.press("down")
+            assert "Sin PDF local" in str(app.query_one("#document-status", Static).render())
+            assert not receipt_path(config, BillingPeriod(2026, 12)).exists()
+
+    asyncio.run(check())
+
+
+def test_receipt_invalid_and_occupied(tmp_path, settings, receipt_pdf):
+    config, email = settings
+    period = BillingPeriod(2026, 10)
+    target = receipt_path(config, period)
+    invalid = create_pdf(config, period)
+    broken = tmp_path / "broken.pdf"
+    broken.write_bytes(b"broken")
+    draft = receipt_pdf("draft.pdf", extra="PRELIMINAR")
+
+    async def check():
+        app = InvoicePreviewApp(config, email, period, DeliveryLog(tmp_path / "log.sqlite3"))
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("r")
+            field = app.screen.query_one("#source", Input)
+            for path, message in [(invalid, "No se reconocen"), (broken, "No se puede leer"),
+                                  (draft, "borrador")]:
+                field.value = str(path)
+                field.focus()
+                await pilot.press("enter")
+                assert message in str(app.screen.query_one("#receipt-error", Static).render())
+                assert not target.exists()
+            field.value = str(receipt_pdf())
+            await pilot.press("enter")
+            target.write_bytes(b"occupied")
+            await pilot.click("#confirm")
+            assert target.read_bytes() == b"occupied"
+            assert "ocupado" in str(app.screen.query_one("#receipt-error", Static).render())
+            await pilot.press("escape")
+            assert "RHE: No se puede leer" in str(app.query_one("#document-status", Static).render())
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("size", [(80, 24), (120, 36)])
+def test_assisted_receipt_requires_result_review(tmp_path, settings, monkeypatch, size):
+    today = date(2026, 12, 24)
+    monkeypatch.setattr(sol_tui, "today_in_peru", lambda: today)
+    monkeypatch.setattr("invoice_generator.tui.today_in_peru", lambda: today)
+    config = tmp_path / "config.toml"
+    with config.open("a") as stream:
+        stream.write('\n[rhe]\nrecipient="Cliente [abc]"\ndescription="Servicio de prueba"\n'
+                     'payment_method="Depósito en Cuenta"\n')
+    searches = []
+    drafts = []
+
+    async def check():
+        closed = asyncio.Event()
+
+        async def listen(self):
+            pass
+
+        monkeypatch.setattr(sol_tui.SolDownload, "listen", listen)
+
+        class Page:
+            def on(self, event, callback):
+                pass
+
+            def is_closed(self):
+                return False
+
+            async def wait_for_event(self, event, timeout):
+                await asyncio.Event().wait()
+
+        @asynccontextmanager
+        async def session():
+            try:
+                yield Page()
+            finally:
+                closed.set()
+
+        async def search(page, start, end):
+            searches.append((start, end))
+
+        async def prepare(page, rhe, amount, issued):
+            drafts.append((rhe.recipient, str(amount), issued))
+
+        monkeypatch.setattr(sol_tui, "open_sol", session)
+        monkeypatch.setattr(sol_tui, "search_receipts", search)
+        monkeypatch.setattr(sol_tui, "prepare_draft", prepare)
+        app = InvoicePreviewApp(
+            *settings, BillingPeriod(2026, 11), DeliveryLog(tmp_path / "log.sqlite3"),
+            config_path=config,
+        )
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("right", "r")
+            assert not app.screen.query("#assist-sol")
+            await pilot.press("escape", "left", "r")
+            await pilot.click("#assist-sol")
+            assert searches == [(date(2026, 11, 1), today)]
+            assert app.focused.id == "cancel"
+            assert not app.screen.query_one("#draft").display
+            await pilot.press("escape")
+            assert closed.is_set() and not drafts
+            closed.clear()
+            await pilot.click("#assist-sol")
+            await pilot.press("tab", "enter")
+            assert "Cliente [abc]" in str(app.screen.query_one("#sol-status", Static).render())
+            assert app.focused.id == "amount"
+            assert app.focused.value == ""
+            await pilot.press("1", "2", "3", ".", "4", "5", "tab", "tab", "enter")
+            assert drafts == [("Cliente [abc]", "123.45", today)]
+            assert "Preliminar abierta" in str(app.screen.query_one("#sol-status", Static).render())
+            await pilot.press("escape")
+            assert closed.is_set()
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 36)])

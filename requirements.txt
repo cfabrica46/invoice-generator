@@ -2,3 +2,4 @@ PyMuPDF>=1.24
 textual>=1.0
 google-auth-oauthlib>=1.6,<2
 requests>=2.32.4,<3
+playwright>=1.51,<2

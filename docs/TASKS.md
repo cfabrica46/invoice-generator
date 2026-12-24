@@ -15,9 +15,11 @@ money, config, invoice, output naming, CLI summary) with unit tests in `tests/`.
 builds the template from a reference PDF. CLI now writes the PDF (`--dry-run`
 for summary only). Tests use a synthetic template built in code.
 
-## Próximo MVP
+## Roadmaps
 
-[TUI con Textual para el envío de facturas: especificación y roadmap](SPEC-TUI-ENVIO.md).
+- [TUI con Textual para el envío de facturas](SPEC-TUI-ENVIO.md).
+- [Recibos por honorarios electrónicos: verificación en SOL, importación del
+  PDF y automatización asistida](SPEC-TUI-RHE.md).
 
 ## Open questions
 - Confirm the earliest rate start in the local configuration.
