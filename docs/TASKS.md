@@ -17,6 +17,7 @@ for summary only). Tests use a synthetic template built in code.
 
 ## Roadmaps
 
+- [Diseño visual de la TUI: GRIMOIRE y temas retro](SPEC-TUI-DISENO.md).
 - [TUI con Textual para el envío de facturas](SPEC-TUI-ENVIO.md).
 - [Recibos por honorarios electrónicos: verificación en SOL, importación del
   PDF y automatización asistida](SPEC-TUI-RHE.md).

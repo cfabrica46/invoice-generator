@@ -10,8 +10,10 @@ from textual import events, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.content import Content
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
+from textual.reactive import reactive
 from textual.screen import ModalScreen
+from textual.widget import Widget
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
@@ -21,6 +23,7 @@ from .delivery import ConfirmedRejection, DeliveryLog, DeliveryStatus, Simulated
 from .email_preview import build_email_preview
 from .errors import InvoiceError
 from .gmail import DEFAULT_OAUTH_DIR, GmailTransport
+from .gallery_art import knight, skyline
 from .invoice import build_invoice
 from .output import output_path
 from .pdf import render_invoice
@@ -28,6 +31,35 @@ from .rhe import Receipt, archive_receipt, read_receipt, receipt_path
 from .send_test import send_synthetic_test
 from .sol import today_in_peru
 from .sol_tui import SolDialog
+from .tui_themes import FOLIOS, PALETTES, ThemePicker, saved_theme
+
+
+class Periods(OptionList):
+    def on_resize(self) -> None:
+        # QUEST and POCKET have room for only one or two months.
+        self.call_after_refresh(self.scroll_to_highlight)
+
+
+class Envelope(Widget):
+    """El sobre se abre al leer el correo, independientemente del estado de envío."""
+
+    opening = reactive(0.0)
+    FRAMES = (
+        "█▄▀▀▀▀▀▀▄█\n█ ▀▄▄▄▄▀ █\n▀▀▀▀▀▀▀▀▀▀",
+        "█▀▀▀▀▀▀▀▀█\n█▀▄▄▄▄▄▄▀█\n▀▀▀▀▀▀▀▀▀▀",
+        " ▄▀▀▀▀▀▀▄ \n█▄▀▀▀▀▀▀▄█\n▀▀▀▀▀▀▀▀▀▀",
+        "  █▀▀▀▀█  \n█▄█▀▀▀▀█▄█\n▀▀▀▀▀▀▀▀▀▀",
+    )
+
+    def show_letter(self, reading: bool) -> None:
+        target = 1.0 if reading else 0.0
+        if self.app.animation_level == "full":
+            self.animate("opening", target, duration=0.14, easing="linear")
+        else:
+            self.opening = target
+
+    def render(self) -> str:
+        return self.FRAMES[round(self.opening * (len(self.FRAMES) - 1))]
 
 
 class ConfirmDelivery(ModalScreen[bool | None]):
@@ -97,14 +129,16 @@ class ReceiptDialog(ModalScreen[bool]):
                 yield Static(id="receipt-error", markup=False)
             with Horizontal(classes="choices"):
                 yield Button("Cancelar", id="cancel")
-                if not self.receipt:
+                if self.receipt:
+                    yield Button("Abrir PDF del RHE", id="open-receipt", variant="primary")
+                else:
                     yield Button("Importar PDF", id="import-pdf", variant="primary")
                     yield Button("Abrir SUNAT", id="sunat")
             if not self.receipt:
                 if self.period.start > today_in_peru():
                     yield Static("SOL no permite consultar fechas futuras.")
                 else:
-                    yield Button("Consultar en SOL y preparar RHE", id="assist-sol")
+                    yield Button("SUNAT SOL real · Consultar PDF / preparar RHE", id="assist-sol")
 
     def on_mount(self) -> None:
         self.query_one("#cancel", Button).focus()
@@ -127,6 +161,15 @@ class ReceiptDialog(ModalScreen[bool]):
         event.stop()
         if event.button.id == "cancel":
             self.action_cancel()
+        elif event.button.id == "open-receipt":
+            try:
+                receipt = read_receipt(self.target)
+                if not self.receipt or receipt.content != self.receipt.content:
+                    raise InvoiceError("El RHE cambió. Cierra y vuelve a revisar el recibo.")
+                if not webbrowser.open(self.target.resolve().as_uri()):
+                    raise InvoiceError("No se pudo abrir el PDF local.")
+            except (InvoiceError, OSError) as error:
+                self.notify(str(error), severity="error", markup=False)
         elif event.button.id == "sunat":
             url = "https://www.sunat.gob.pe/ol-ti-itrheopciones/RHESunat.htm"
             if not webbrowser.open(url):
@@ -177,10 +220,13 @@ class ReceiptDialog(ModalScreen[bool]):
 
 class InvoicePreviewApp(App[None]):
     TITLE = "Correo de facturación"
+    ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
         Binding("left", "change_year(-1)", "Año anterior"),
         Binding("right", "change_year(1)", "Año siguiente"),
         Binding("r", "receipt", "Recibo por honorarios"),
+        Binding("p", "invoice_pdf", "Abrir factura"),
+        Binding("t,f2", "themes", "Temas"),
         Binding("q", "quit", "Salir"),
     ]
     CSS_PATH = "tui.tcss"
@@ -204,6 +250,10 @@ class InvoicePreviewApp(App[None]):
         self.initial_period = initial_period
         self.year = initial_period.year
         self.delivery_log = delivery_log
+        self.theme_path = delivery_log.path.with_name(".invoice-theme")
+        for palette in PALETTES:
+            self.register_theme(palette)
+        self.theme = saved_theme(self.theme_path)
         self.transport = transport
         self.using_gmail = isinstance(transport, GmailTransport)
         self.test_config = test_config
@@ -212,31 +262,45 @@ class InvoicePreviewApp(App[None]):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="banner"):
-            yield Static("█▀▀▀▀▀▀▀▀█\n█ ▀▄  ▄▀ █\n▀▀▀▀▀▀▀▀▀▀", id="envelope")
-            yield Static("FACTURAS [#ba9cff]//[/] Correo mensual", id="title")
+            yield Envelope(id="envelope")
+            yield Static(id="title")
             yield Static(id="mode")
+        yield Static(id="skyline")
         with Horizontal(id="workspace"):
-            yield OptionList(id="periods")
-            with VerticalScroll(id="preview-pane") as pane:
-                pane.border_title = "Vista previa"
-                yield Static(id="preview", markup=False)
-        with Horizontal(id="actions"):
-            yield Button("Generar factura", id="generate", variant="primary")
-            label = "Enviar factura" if self.using_gmail or self.gmail_error else "Simular envío"
-            yield Button(label, id="send", variant="primary", disabled=True)
-            if self.test_config is not None:
-                yield Button("Enviar prueba", id="send-test", disabled=not self.using_gmail)
-            yield Button("Registrar envío manual", id="record", disabled=True)
-            yield Button("Corregir registro", id="correct")
-            yield Button("Conciliar envío", id="reconcile")
-        with Horizontal(id="documents"):
-            yield Static(id="document-status", markup=False)
-            yield Button("R · Recibo por honorarios", id="receipt")
-        yield Static(id="keys")
+            yield Static("  ▄\n ▄█\n ▀▀\n████\n█▓██\n█▓██\n▀▀▀▀", id="candle")
+            with Grid(id="desk"):
+                with Vertical(id="index"):
+                    yield Static(id="hero")
+                    yield Periods(id="periods")
+                with Vertical(id="detail"):
+                    yield Static(id="tabs")
+                    with Vertical(id="summary"):
+                        yield Static(id="delivery", markup=False)
+                        yield Static(id="document-status", markup=False)
+                        yield Static(id="recipient", markup=False)
+                    with VerticalScroll(id="preview-pane") as pane:
+                        pane.border_title = "Vista previa"
+                        yield Static(id="pocket-card", markup=False)
+                        yield Static(id="preview", markup=False)
+                    yield Static(" ▄████▄ \n█▓ ◆ ▓█\n ▀████▀ \n  ▀  ▀  ", id="seal")
+                with Horizontal(id="actions"):
+                    yield Button("Generar factura", id="generate", variant="primary")
+                    label = "Enviar factura" if self.using_gmail or self.gmail_error else "Simular envío"
+                    yield Button(label, id="send", variant="primary", disabled=True)
+                    if self.test_config is not None:
+                        yield Button("Enviar prueba", id="send-test", disabled=not self.using_gmail)
+                    yield Button("Registrar envío manual", id="record", disabled=True)
+                    yield Button("Corregir registro", id="correct")
+                    yield Button("Conciliar envío", id="reconcile")
+            yield Static("       ▄█\n     ▄██▀\n    ███▀\n   ▄█▀\n  ▄▀\n ▄█▄\n█▓▓▓█\n▀▀▀▀▀", id="quill")
+        with Horizontal(id="footer"):
+            yield Static(id="keys")
+            yield Button("R · RHE / SOL", id="receipt", tooltip="Recibo por honorarios y SUNAT")
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
-        if not isinstance(self.screen, ModalScreen):
+        if event.widget is self.focused and not isinstance(self.screen, ModalScreen):
             self._show_keys(event.widget.id)
+            self.query_one(Envelope).show_letter(event.widget.id == "preview-pane")
 
     def _show_keys(self, focus_id: str | None) -> None:
         hint = {
@@ -244,25 +308,125 @@ class InvoicePreviewApp(App[None]):
             "preview-pane": "[b]↑↓[/] Leer correo",
         }.get(focus_id, "[b]Enter[/] Activar")
         self.query_one("#keys", Static).update(
-            f"{hint}   [b]←→[/] Año   [b]Tab / Shift+Tab[/] Cambiar foco   [b]Q[/] Salir"
+            f"{hint}  ←→ Año  Tab Foco  P PDF  T/F2 Temas  Q Salir"
         )
+        self._show_pocket_page(focus_id)
+
+    def _show_pocket_page(self, focus_id: str | None) -> None:
+        pocket = self.theme == "POCKET"
+        self.query_one("#preview").display = not pocket or focus_id == "preview-pane"
+        card = self.query_one("#pocket-card", Static)
+        card.display = pocket and focus_id != "preview-pane"
+        pane = self.query_one("#preview-pane", VerticalScroll)
+        if not pocket:
+            pane.border_title = "Vista previa"
+            return
+        active = {"periods": "Resumen", "preview-pane": "Carta"}.get(focus_id, "Acciones")
+        self.query_one("#tabs", Static).update("  ".join(
+            f"[reverse bold] {item} [/]" if item == active else item
+            for item in ("Resumen", "Carta", "Acciones")
+        ))
+        pane.border_title = active
+        if active == "Resumen":
+            card.update(" ▄██████▄\n █▀▀▀▀▀▀█   P · Abrir PDF de factura\n"
+                        " █ ▀▀▀▀ █   R · Recibo y SUNAT SOL\n █ ▀▀▀  █   Tab · Leer correo\n ▀▀▀▀▀▀▀▀")
+        elif active == "Acciones":
+            card.update("Tab / Shift+Tab · Elegir acción\nEnter · Abrir para revisar\n"
+                        "R · Consultar o archivar el RHE")
+        if card.display:
+            pane.scroll_home(animate=False)
 
     def on_mount(self) -> None:
+        self._decorate(self.size)
         self._show_year(self.initial_period.month - 1)
         self.query_one("#periods", OptionList).focus()
         self._show_keys("periods")
 
+    def on_resize(self, event: events.Resize) -> None:
+        self._decorate(event.size)
+
+    def _decorate(self, size) -> None:
+        width, height = size
+        quest = self.theme == "QUEST"
+        book = self.theme == "GRIMOIRE"
+        self.default_screen.set_class(width >= 106, "wide")
+        self.query_one("#title", Static).update({
+            "GRIMOIRE": "GRIMOIRE · Libro de cuentas",
+            "QUEST": "QUEST · Gremio de mensajeros",
+            "COMMAND": "COMMAND / FACTURAS",
+            "POCKET": "POCKET · Facturas",
+        }[self.theme])
+        sky = self.query_one("#skyline", Static)
+        sky.display = quest and height >= 36
+        if sky.display:
+            sky.update(skyline(width, min(14, height - 30)))
+        hero = self.query_one("#hero", Static)
+        hero.display = quest
+        if quest:
+            large = width >= 106 and height >= 30
+            hero.update(knight(35, 18) if large else knight(20, 10))
+        for prop in ("#candle", "#quill"):
+            self.query_one(prop).display = book and width >= 150
+        self.query_one("#seal").display = book and height >= 34
+        self.query_one("#tabs").display = self.theme == "POCKET"
+
+    def _month_label(self, period: BillingPeriod) -> str:
+        if self.theme == "GRIMOIRE":
+            return f"{FOLIOS[period.month - 1]:>4} {period.month_name}"
+        if self.theme == "COMMAND":
+            return f"{period.month:02d}  {period.month_name.upper()}"
+        return f"{period.month:02d}  {period.month_name}"
+
+    def action_themes(self) -> None:
+        if self.sending or isinstance(self.screen, ModalScreen):
+            return
+        self.push_screen(ThemePicker(), self._finish_theme)
+
+    def apply_design(self, name: str) -> None:
+        if name == self.theme:
+            return
+        self.theme = name
+        self._decorate(self.size)
+        periods = self.query_one("#periods", OptionList)
+        for i in range(12):
+            periods.replace_option_prompt_at_index(i, self._month_label(BillingPeriod(self.year, i + 1)))
+        self._show_preview(self._selected_period(), reset_scroll=False)
+        focus = self.default_screen.focused
+        self._show_keys(focus.id if focus else None)
+
+    def _finish_theme(self, name: str | None) -> None:
+        if name:
+            try:
+                self.theme_path.write_text(name + "\n", encoding="ascii")
+            except OSError:
+                self.notify("Tema aplicado solo a esta sesión: no se pudo guardar.", severity="warning")
+
+    def action_invoice_pdf(self) -> None:
+        if self.sending or isinstance(self.screen, ModalScreen):
+            return
+        preview = build_email_preview(self.config, self._selected_period())
+        if preview.attachment_error:
+            self.notify(preview.attachment_error, severity="warning")
+            return
+        try:
+            opened = webbrowser.open(preview.attachment.resolve().as_uri())
+        except OSError:
+            opened = False
+        if not opened:
+            self.notify("No se pudo abrir el PDF de la factura.", severity="error")
+
     def _show_year(self, month_index: int) -> None:
         periods = self.query_one("#periods", OptionList)
-        periods.border_title = f"◀  {self.year:04d}  ▶"
+        periods.border_title = f"◀ {self.year:04d} ▶"
         with periods.prevent(OptionList.OptionHighlighted):
             months = (BillingPeriod(self.year, month) for month in range(1, 13))
             periods.clear_options().add_options(
-                Option(f"{period.month:02d}  {period.month_name}", id=str(period))
+                Option(self._month_label(period), id=str(period))
                 for period in months
             )
             periods.highlighted = month_index
         self._show_preview(BillingPeriod(self.year, month_index + 1))
+        self.call_after_refresh(periods.scroll_to_highlight)
 
     def action_change_year(self, offset: int) -> None:
         if isinstance(self.screen, ModalScreen):
@@ -280,24 +444,31 @@ class InvoicePreviewApp(App[None]):
         periods = self.query_one("#periods", OptionList)
         return BillingPeriod(self.year, (periods.highlighted or 0) + 1)
 
-    def _show_preview(self, period: BillingPeriod) -> None:
+    def _show_preview(self, period: BillingPeriod, *, reset_scroll: bool = True) -> None:
+        colors = self.current_theme
+        label = f"bold {colors.primary}"
+        title = f"{period.month_name} {period.year} · Correo"
+        if self.theme == "GRIMOIRE":
+            title = f"Folio {FOLIOS[period.month - 1]} · {title}"
+        self.query_one("#summary").border_title = title
         preview = build_email_preview(self.config, period)
         self._show_documents(period, preview.attachment_error, preview.attachment)
         attachment_status = preview.attachment_error or "PDF disponible."
         can_correct = False
         can_reconcile = False
-        status_color = "#ff889e"
+        registration_error = None
         try:
             record = self.delivery_log.record(period)
         except InvoiceError as error:
             record_available = False
-            delivery_status = str(error)
+            registration_error = str(error)
+            delivery_status, status_color = "Error de registro", colors.error
         else:
             record_available = record is None
             can_correct = record is not None and record.manual_revision is not None
             can_reconcile = record is not None and record.status is DeliveryStatus.UNVERIFIED
             delivery_status = f"Estado: {record.status if record else 'Pendiente'}."
-            status_color = "#74e9ad" if record and record.status is DeliveryStatus.SENT else "#ffd580"
+            status_color = colors.success if record and record.status is DeliveryStatus.SENT else colors.warning
             if can_correct:
                 delivery_status += " Registro manual."
             elif can_reconcile:
@@ -321,17 +492,26 @@ class InvoicePreviewApp(App[None]):
         reconcile_button.display = can_reconcile
         reconcile_button.disabled = self.sending
         if self.using_gmail:
-            mode = "[#ffd580]◆ GMAIL · REAL[/]"
+            mode = "◆ GMAIL · REAL"
         elif self.transport is not None:
-            mode = "[#70eaff]◇ SIMULACIÓN[/]"
+            mode = "◇ SIMULACIÓN"
         else:
             mode = "◇ MANUAL"
         self.query_one("#mode", Static).update("ENVIANDO…  " + mode if self.sending else mode)
+        self.query_one("#delivery", Static).update(Content.assemble(
+            (f"Período: {period}   ", label),
+            (delivery_status, f"bold {status_color}"),
+        ))
+        recipients = self.email.recipients
+        extra = f" (+{len(recipients) - 1})" if len(recipients) > 1 else ""
+        self.query_one("#recipient", Static).update(Content.assemble(
+            (f"Para{extra}: ", label), recipients[0],
+        ))
         details = Content.assemble(
-            (f"Período: {period}   ", "bold #70eaff"),
-            (delivery_status + "\n", f"bold {status_color}"),
-            (attachment_status, "#ff889e" if preview.attachment_error else "#74e9ad"),
+            (attachment_status, colors.error if preview.attachment_error else colors.success),
         )
+        if registration_error:
+            details += Content.assemble(("\n" + registration_error, colors.error))
         if self.sending:
             details += "\nSi se abre el navegador, autoriza la cuenta configurada."
         elif not send_available:
@@ -339,31 +519,33 @@ class InvoicePreviewApp(App[None]):
         if self.gmail_error:
             details += f"\nGmail no disponible: {self.gmail_error}"
         self.query_one("#preview", Static).update(details + Content.assemble(
-            ("\nAdjunto: ", "bold #ba9cff"), (str(preview.attachment), "#bdc6e5"),
-            ("\n\nDe: ", "bold #ba9cff"), self.email.sender,
-            ("\nPara: ", "bold #ba9cff"), ", ".join(self.email.recipients),
-            ("\nAsunto: ", "bold #ba9cff"), (preview.subject, "bold"),
+            ("\nAdjunto: ", label), str(preview.attachment),
+            ("\n\nDe: ", label), self.email.sender,
+            ("\nPara: ", label), ", ".join(self.email.recipients),
+            ("\nAsunto: ", label), (preview.subject, "bold"),
             "\n\n", preview.body,
         ))
-        self.query_one("#preview-pane", VerticalScroll).scroll_home(animate=False)
+        if reset_scroll:
+            self.query_one("#preview-pane", VerticalScroll).scroll_home(animate=False)
 
     def _show_documents(self, period: BillingPeriod, error: str | None, attachment: Path) -> None:
-        invoice = ("Disponible", "#74e9ad")
+        colors = self.current_theme
+        invoice = ("Disponible", colors.success)
         if error:
             if lexists(attachment):
-                invoice = ("No se puede leer", "#ff889e")
+                invoice = ("No se puede leer", colors.error)
             else:
-                invoice = ("No encontrada", "#ffd580")
+                invoice = ("No encontrada", colors.warning)
         self.receipt = None
         target = receipt_path(self.config, period)
-        status = ("Sin PDF local", "#ffd580")
+        status = ("Sin PDF local", colors.warning)
         if lexists(target):
             try:
                 self.receipt = read_receipt(target)
             except InvoiceError:
-                status = ("No se puede leer", "#ff889e")
+                status = ("No se puede leer", colors.error)
             else:
-                status = ("PDF disponible", "#74e9ad")
+                status = (f"PDF disponible · {self.receipt.number}", colors.success)
         self.query_one("#document-status", Static).update(
             Content.assemble("Factura: ", invoice, "  RHE: ", status)
         )

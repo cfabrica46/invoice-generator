@@ -15,6 +15,21 @@
   Permite consultar emitidos en SOL, preparar un borrador y revisar y archivar
   el PDF oficial, ya sea por captura asistida o por importación manual.
 
+## [Diseño visual de la TUI](SPEC-TUI-DISENO.md)
+
+- **D1 completa.** Base visual GRIMOIRE con paleta Pergamino nocturno y foco
+  verificado en 80×24 y 120×36.
+- **D2 completa.** Resumen fijo, correo desplazable y acciones compactas.
+  Verificada con 100 destinatarios en ambos tamaños.
+- **D3 completa.** Sobre animado al enfocar el correo (140 ms). Verificados
+  cambios rápidos de foco y movimiento reducido.
+- **D4 completa.** [Galería de cuatro maquetas](../README.md#galería-de-temas-retro)
+  aprobada para integración. GRIMOIRE, QUEST, COMMAND y POCKET disponibles.
+- **D5–D8 integradas.** `T` o `F2` abre el selector de temas. `P` abre la factura;
+  `R` permite abrir el RHE local o consultar SOL. Interfaz revisada en 80×24,
+  120×36 y 186×50. Confirmación de correo, consulta y captura tras emisión
+  simulada verificadas en los cuatro temas con datos sintéticos.
+
 ## [Roadmap del MVP de envío](SPEC-TUI-ENVIO.md)
 
 | Entrega | Estado |

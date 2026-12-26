@@ -12,12 +12,13 @@ from playwright.async_api import Error, async_playwright
 from invoice_generator import sol_tui
 from invoice_generator.billing import BillingPeriod
 from invoice_generator.config import load_preview_config
-from invoice_generator.delivery import DeliveryLog
+from invoice_generator.delivery import DeliveryLog, DeliveryStatus
 from invoice_generator.errors import InvoiceError
 from invoice_generator.rhe import receipt_path
 from invoice_generator.sol import CONSULTATION, ISSUANCE
 from invoice_generator.sol_download import Draft, SolDownload
 from invoice_generator.tui import ConfirmDelivery, InvoicePreviewApp
+from invoice_generator.tui_themes import THEMES
 
 
 def test_download_in_chrome_after_simulated_issuance(tmp_path, receipt_pdf):
@@ -140,7 +141,9 @@ def test_capture_rejects_another_number_or_draft(receipt_pdf):
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 36)])
 @pytest.mark.parametrize("after_draft", [False, True])
-def test_capture_requires_confirmation_in_tui(tmp_path, receipt_pdf, monkeypatch, size, after_draft):
+@pytest.mark.parametrize("theme", THEMES)
+def test_capture_requires_confirmation_in_tui(tmp_path, receipt_pdf, monkeypatch, size, after_draft, theme):
+    (tmp_path / ".invoice-theme").write_text(theme)
     path = tmp_path / "config.toml"
     path.write_text(
         (Path(__file__).parents[1] / "config.example.toml").read_text()
@@ -175,10 +178,11 @@ def test_capture_requires_confirmation_in_tui(tmp_path, receipt_pdf, monkeypatch
     monkeypatch.setattr("invoice_generator.tui.today_in_peru", sol_tui.today_in_peru)
 
     async def check():
-        app = InvoicePreviewApp(
-            config, email, period, DeliveryLog(tmp_path / "log.sqlite3"), config_path=path
-        )
+        log = DeliveryLog(tmp_path / "log.sqlite3")
+        log.record_manual(period)
+        app = InvoicePreviewApp(config, email, period, log, config_path=path)
         async with app.run_test(size=size) as pilot:
+            assert app.theme == theme
             await pilot.press("r")
             for cancel in (True, False):
                 await pilot.click("#assist-sol")
@@ -201,5 +205,10 @@ def test_capture_requires_confirmation_in_tui(tmp_path, receipt_pdf, monkeypatch
                 else:
                     await pilot.press("tab", "enter")
             assert target.read_bytes() == source.read_bytes() == original
+            assert log.status(period) is DeliveryStatus.SENT
+            assert "Estado: Enviado." in str(app.query_one("#delivery").render())
+            assert "E001-82" in str(app.query_one("#document-status").render())
+            assert app.query_one("#send").disabled
+            assert app.query_one("#correct").display
 
     asyncio.run(check())

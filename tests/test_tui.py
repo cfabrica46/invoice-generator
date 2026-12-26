@@ -17,6 +17,7 @@ from invoice_generator.output import output_path
 from invoice_generator.rhe import receipt_path
 from invoice_generator import sol_tui
 from invoice_generator.tui import ConfirmDelivery, InvoicePreviewApp, main
+from invoice_generator.tui_themes import THEMES
 
 EXAMPLE_CONFIG = Path(__file__).resolve().parents[1] / "config.example.toml"
 
@@ -37,6 +38,66 @@ def create_pdf(config, period):
     return path
 
 
+@pytest.mark.parametrize("size", [(80, 24), (120, 36), (186, 50)])
+def test_live_themes_preserve_month_and_delivery(tmp_path, settings, size):
+    period = BillingPeriod(2026, 11)
+    path = tmp_path / ".invoice-theme"
+    log = DeliveryLog(tmp_path / "log.sqlite3")
+    log.record_manual(period)
+
+    async def check():
+        app = InvoicePreviewApp(*settings, period, log, SimulatedTransport())
+        async with app.run_test(size=size) as pilot:
+            assert "T/F2 Temas" in str(app.query_one("#keys", Static).render())
+            await pilot.press("t")
+            for theme in THEMES[1:]:
+                await pilot.press("down")
+                assert app.theme == theme
+                assert not path.exists()
+                assert app.query_one("#correct").display
+                assert app.query_one("#send").disabled
+                assert "Enviado. Registro manual." in str(app.query_one("#delivery").render())
+                periods = app.query_one("#periods")
+                assert periods.scroll_y <= 10 < periods.scroll_y + periods.content_size.height
+            await pilot.press("escape")
+            assert app.theme == "GRIMOIRE"
+            assert not path.exists()
+            await pilot.press("f2", "up", "enter")
+            assert path.read_text().strip() == "POCKET"
+            await pilot.press("tab")
+            assert app.focused.id == "preview-pane"
+            assert app.query_one("#preview").display
+            await pilot.press("shift+tab", "down")
+            assert "Pendiente" in str(app.query_one("#delivery").render())
+            assert not app.query_one("#correct").display
+            assert log.status(period) is DeliveryStatus.SENT
+        assert InvoicePreviewApp(*settings, period, log).theme == "POCKET"
+
+    asyncio.run(check())
+
+
+def test_open_local_documents_for_selected_month(tmp_path, settings, receipt_pdf, monkeypatch):
+    config, email = settings
+    period = BillingPeriod(2026, 11)
+    invoice = create_pdf(config, period)
+    target = receipt_path(config, period)
+    target.write_bytes(receipt_pdf().read_bytes())
+    opened = []
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url) or True)
+
+    async def check():
+        app = InvoicePreviewApp(config, email, period, DeliveryLog(tmp_path / "log.sqlite3"))
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("p", "r", "t", "f2", "p")
+            assert opened == [invoice.as_uri()]
+            assert app.focused.id == "cancel"
+            await pilot.click("#open-receipt")
+            await pilot.press("escape", "down", "p")
+            assert opened == [invoice.as_uri(), target.as_uri()]
+
+    asyncio.run(check())
+
+
 def test_preview_follows_keyboard_selection(tmp_path, settings):
     config, email = settings
     november = create_pdf(config, BillingPeriod(2026, 11))
@@ -55,7 +116,7 @@ def test_preview_follows_keyboard_selection(tmp_path, settings):
 
             await pilot.press("down")
             text = str(preview.render())
-            assert "Período: 2026-11" in text
+            assert "Período: 2026-11" in str(app.query_one("#delivery", Static).render())
             assert "Factura: Disponible" in str(documents.render())
             assert "De: facturacion@example.com" in text
             assert "Para: tesoreria@example.com, contacto@example.com" in text
@@ -75,7 +136,7 @@ def test_preview_follows_keyboard_selection(tmp_path, settings):
 
             await pilot.press("right")
             text = str(preview.render())
-            assert "Período: 2027-12" in text
+            assert "Período: 2027-12" in str(app.query_one("#delivery", Static).render())
             assert f"Adjunto: {output_path(config, BillingPeriod(2027, 12))}" in text
             assert "No se encontró el PDF adjunto." in text
             assert "Envío no disponible" in text
@@ -283,6 +344,71 @@ def test_generate_missing_invoice_without_sending(tmp_path, settings, template, 
     asyncio.run(check_generation())
 
 
+@pytest.mark.parametrize("size", [(80, 24), (120, 36)])
+def test_summary_stays_visible_while_reading_long_email(tmp_path, settings, size):
+    config, email = settings
+    recipients = tuple(f"destinatario-{i}@example.com" for i in range(100))
+
+    async def review():
+        app = InvoicePreviewApp(
+            config, replace(email, recipients=recipients), BillingPeriod(2026, 11),
+            DeliveryLog(tmp_path / "log.sqlite3"), SimulatedTransport(),
+            test_config=tmp_path / "config.toml",
+        )
+        async with app.run_test(size=size) as pilot:
+            summary = app.query_one("#summary").region
+            pane = app.query_one("#preview-pane")
+            assert summary.bottom <= pane.region.y
+            assert app.query_one("#record").region.right <= size[0]
+            assert app.query_one("#periods").max_scroll_y == 0
+            await pilot.press("tab", "end")
+            assert pane.scroll_y > 0
+            assert app.query_one("#summary").region == summary
+            recipient = app.query_one("#recipient", Static)
+            assert recipient.region.bottom <= summary.bottom
+            assert "Para (+99): destinatario-0@example.com" in str(recipient.render())
+            assert ", ".join(recipients) in str(app.query_one("#preview", Static).render())
+            await pilot.press("shift+tab", "down")
+            assert "2026-12" in str(app.query_one("#delivery", Static).render())
+            assert pane.scroll_y == 0
+
+    asyncio.run(review())
+
+
+@pytest.mark.parametrize("motion", ["full", "basic", "none"])
+def test_envelope_tracks_focus_after_fast_navigation(tmp_path, settings, motion):
+    async def navigate():
+        app = InvoicePreviewApp(
+            *settings, BillingPeriod(2026, 11), DeliveryLog(tmp_path / "log.sqlite3")
+        )
+        app.animation_level = motion
+        async with app.run_test(size=(80, 24)) as pilot:
+            envelope = app.query_one("#envelope")
+            closed = envelope.render()
+            title = app.query_one("#title").region
+            await pilot.press("tab", "shift+tab", "down", "tab")
+            if motion == "full":
+                await pilot.wait_for_animation()
+            assert app.focused.id == "preview-pane"
+            assert "2026-12" in str(app.query_one("#delivery", Static).render())
+            assert envelope.render() != closed
+            assert app.query_one("#title").region == title
+            opened = envelope.render()
+            for _ in range(10):
+                app.query_one("#periods").focus()
+                app.query_one("#preview-pane").focus()
+            await pilot.pause()
+            await pilot.wait_for_animation()
+            assert app.focused.id == "preview-pane"
+            assert "Leer correo" in str(app.query_one("#keys", Static).render())
+            assert envelope.render() == opened
+            await pilot.press("shift+tab")
+            await pilot.wait_for_animation()
+            assert envelope.render() == closed
+
+    asyncio.run(navigate())
+
+
 def test_keyboard_hints_and_mode_during_review(tmp_path, settings):
     async def review():
         app = InvoicePreviewApp(
@@ -303,7 +429,9 @@ def test_keyboard_hints_and_mode_during_review(tmp_path, settings):
     asyncio.run(review())
 
 
-def test_confirmation_and_persistent_states(tmp_path, settings, template):
+@pytest.mark.parametrize("theme", THEMES)
+def test_confirmation_and_persistent_states(tmp_path, settings, template, theme):
+    (tmp_path / ".invoice-theme").write_text(theme)
     class FakeTransport:
         calls = []
 
@@ -329,6 +457,7 @@ def test_confirmation_and_persistent_states(tmp_path, settings, template):
         log = DeliveryLog(path)
         app = InvoicePreviewApp(config, email, november, log, transport)
         async with app.run_test(size=(80, 24)) as pilot:
+            assert app.theme == theme
             await pilot.click("#send")
             assert isinstance(app.screen, ConfirmDelivery)
             await pilot.press("enter")  # The default is Cancelar.
@@ -347,14 +476,14 @@ def test_confirmation_and_persistent_states(tmp_path, settings, template):
 
         app = InvoicePreviewApp(config, email, november, DeliveryLog(path), transport)
         async with app.run_test(size=(80, 24)) as pilot:
-            preview = app.query_one("#preview", Static)
-            assert "Estado: Enviado." in str(preview.render())
+            delivery = app.query_one("#delivery", Static)
+            assert "Estado: Enviado." in str(delivery.render())
             assert app.query_one("#send", Button).disabled
             assert app.query_one("#record", Button).disabled
             assert not app.query_one("#correct", Button).display
             assert not app.query_one("#reconcile", Button).display
             await pilot.press("down")
-            assert "Estado: Por verificar." in str(preview.render())
+            assert "Estado: Por verificar." in str(delivery.render())
             assert app.query_one("#send", Button).disabled
             assert app.query_one("#record", Button).disabled
             assert not app.query_one("#correct", Button).display
@@ -362,7 +491,7 @@ def test_confirmation_and_persistent_states(tmp_path, settings, template):
 
         app = InvoicePreviewApp(config, email, december, DeliveryLog(path))
         async with app.run_test(size=(80, 24)) as pilot:
-            preview = app.query_one("#preview", Static)
+            delivery = app.query_one("#delivery", Static)
             await pilot.click("#reconcile")
             assert "Revisa Enviados en facturacion@example.com" in app.screen.prompt
             assert "Factura Mes Diciembre" in app.screen.prompt
@@ -371,7 +500,7 @@ def test_confirmation_and_persistent_states(tmp_path, settings, template):
             await pilot.click("#reconcile")
             await pilot.click("#confirm")
             assert log.status(december) is DeliveryStatus.SENT
-            assert "Estado: Enviado." in str(preview.render())
+            assert "Estado: Enviado." in str(delivery.render())
             assert not app.query_one("#correct", Button).display
             assert not app.query_one("#reconcile", Button).display
         assert transport.calls == ["Factura Mes Noviembre", "Factura Mes Diciembre"]
@@ -427,7 +556,7 @@ def test_manual_registration_does_not_require_pdf(tmp_path, settings):
             await pilot.click("#correct")
             await pilot.press("tab", "enter")
             assert log.status(period) is None
-            assert "Estado: Pendiente." in str(app.query_one("#preview", Static).render())
+            assert "Estado: Pendiente." in str(app.query_one("#delivery", Static).render())
             assert not app.query_one("#record", Button).disabled
             assert not app.query_one("#correct", Button).display
 

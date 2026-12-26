@@ -135,7 +135,7 @@ El flujo asistido debe permitir que el usuario vuelva a iniciar sesión.
 
 ## Entrega 3: consulta previa y borrador asistido
 
-Desde **R → Consultar en SOL y preparar RHE**, Playwright abre Chrome con
+Desde **R → SUNAT SOL real · Consultar PDF / preparar RHE**, Playwright abre Chrome con
 un perfil temporal. Para un servicio de noviembre consultado el 24 de
 diciembre, el intervalo inclusivo es del 1 de noviembre al 24 de diciembre.
 Se dividen búsquedas largas en tramos de hasta 90 días, sin huecos ni

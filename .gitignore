@@ -8,6 +8,7 @@ output/
 __pycache__/
 config.toml
 config.toml.*
+.invoice-theme
 .pytest_cache/
 invoice-delivery*.sqlite3*
 

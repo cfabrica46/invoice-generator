@@ -47,8 +47,27 @@ configura la cuenta corporativa, los destinatarios de facturación y
 .venv/bin/python -m invoice_generator.tui
 ```
 
-La TUI abre en el mes actual. Usa ↑/↓ para recorrer los meses, ←/→ para
-cambiar de año, `Tab` para pasar a las acciones y `q` para salir.
+La TUI abre en el mes actual. El resumen distingue el **estado del correo**
+de los PDF locales de **factura** y **RHE**. Un correo enviado no implica
+que el RHE esté archivado. La ausencia del PDF local tampoco implica que
+falte emitir el recibo.
+
+| Tecla | Acción |
+| --- | --- |
+| ↑↓ en meses / ←→ | Elegir mes / cambiar año |
+| `Tab` / `Shift+Tab` | Recorrer meses, carta y acciones disponibles |
+| `P` | Abrir el PDF local de la factura del mes en el navegador |
+| `R` | Revisar el RHE, abrir su PDF archivado o acceder a SUNAT SOL |
+| `T` o `F2` | Previsualizar temas con las flechas, guardar con `Enter` o restaurar con `Esc` |
+| `Q` | Salir |
+
+**GRIMOIRE** abre el libro de cuentas por defecto. **QUEST** sitúa los
+comandos bajo el mensajero, **COMMAND** muestra el directorio anual y
+**POCKET** recorre Resumen, Carta y Acciones con `Tab`. El selector está
+disponible en la pantalla principal cuando no hay envíos en curso. La
+preferencia se guarda en `.invoice-theme` junto al registro SQLite y se
+comparte entre correo real y simulado. Para omitir la transición del sobre
+en GRIMOIRE y QUEST, ejecuta la TUI con `TEXTUAL_ANIMATIONS=none`.
 
 - **Enviar prueba** envía por Gmail un PDF sintético solo a `test_recipient`.
   Funciona sin un PDF de factura y no cambia el estado de ningún período.
@@ -130,6 +149,7 @@ registro; esos períodos quedarán bloqueados también en modo Gmail.
 
 1. Selecciona el **mes del servicio**, aunque hayas cobrado en otro mes.
    Pulsa **R** para abrir **Recibo por honorarios**. La factura puede faltar.
+   Si ya está archivado, revisa los datos y usa **Abrir PDF del RHE**.
 2. Si necesitas recuperar el PDF, usa **Abrir SUNAT** y busca el recibo en
    **Consulta de emisores → Avanzada → Por rango de fechas**. Usa las fechas
    de emisión. Abre el número y elige **Descargar en Formato PDF**. Si la
@@ -153,7 +173,7 @@ a `config.toml`, quita los `#` y sustituye los datos sintéticos. Pon el
 nombre y dirección del receptor en `recipient` y usa para `payment_method`
 la etiqueta exacta de SOL. No incluyas credenciales.
 
-1. Elige el mes del **servicio** y pulsa **R → Consultar en SOL y preparar RHE**.
+1. Elige el mes del **servicio** y pulsa **R → SUNAT SOL real · Consultar PDF / preparar RHE**.
    La consulta usa el portal real aunque el correo esté en simulación. Inicia
    sesión en la ventana de Chrome cuando SUNAT lo pida.
 2. Revisa en Chrome todas las páginas de emitidos desde el día 1 del mes
@@ -188,7 +208,7 @@ que falte emitir. La opción **Abrir SUNAT** permite el recorrido manual.
 
 #### Inicio de sesión opcional con el Llavero de macOS
 
-Para automatizar el acceso con DNI en **Consultar en SOL y preparar RHE**,
+Para automatizar el acceso con DNI en **SUNAT SOL real · Consultar PDF / preparar RHE**,
 ejecuta una vez en tu Terminal:
 
 ```sh
@@ -249,6 +269,21 @@ adjunta un PDF sintético; el comando no lee facturas ni modifica SQLite. Si
 Gmail acepta el correo, el comando imprime el identificador del mensaje.
 
 Consulta el [estado del proyecto](docs/STATUS.md).
+
+## Galería de temas retro
+
+```sh
+.venv/bin/python -m invoice_generator.theme_gallery
+```
+
+Compara GRIMOIRE, QUEST, COMMAND y POCKET con datos ficticios en una terminal
+de al menos 80×24. Usa ↑↓ para previsualizar, ←→ para cambiar de mes, `Enter`
+para aplicar en la galería, `T` o `F2` para reabrir el selector y `Esc` para restaurar
+el tema anterior. `Tab` recorre las fichas de POCKET. Con el selector cerrado,
+↑↓ mueve el cursor de los menús de QUEST y POCKET. `Q` sale de la galería.
+
+Son maquetas: los comandos de facturación son ilustrativos. La selección dura
+hasta cerrar la galería y no cambia la aplicación de correo.
 
 ## Tests
 

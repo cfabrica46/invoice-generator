@@ -1,21 +1,17 @@
-$ink: #101329;
-$arcade-panel: #191e39;
-$cyan: #70eaff;
-$violet: #ba9cff;
-$paper: #eef1ff;
-
 Screen {
-    background: $ink;
-    color: $paper;
+    background: $desk;
+    color: $ink;
 }
 #banner {
     height: 3;
-    padding: 0 2;
+    padding: 0 1;
+    background: $page;
     align-vertical: middle;
 }
 #envelope {
     width: 12;
-    color: $cyan;
+    height: 3;
+    color: $label;
 }
 #title, #mode {
     height: 3;
@@ -23,114 +19,127 @@ Screen {
     text-style: bold;
     width: 1fr;
 }
-#mode {
-    width: auto;
-    color: $violet;
+#mode { width: auto; }
+#skyline, #hero, #seal, #quill, #candle, #tabs, #pocket-card {
+    display: none;
+    height: auto;
+    text-align: center;
+}
+#quill, #candle {
+    width: 12;
+    color: #FFDE82;
 }
 #workspace {
-    padding: 0 1;
+    align: center middle;
+    height: 1fr;
 }
-#periods, #preview-pane, #confirmation {
-    background: $arcade-panel;
-    border: solid #777eb4;
-    border-title-color: $paper;
+#desk {
+    grid-size: 2 2;
+    grid-columns: 21 1fr;
+    grid-rows: 1fr 3;
+    max-width: 126;
+    max-height: 36;
+    background: $page;
+}
+#periods, #summary, #preview-pane, #confirmation {
+    background: $page;
+    color: $ink;
+    border: solid $edge;
+    border-title-color: $ink;
     border-title-style: bold;
     scrollbar-size-vertical: 1;
-    scrollbar-color: $violet;
-    scrollbar-background: $ink;
+    scrollbar-color: $label;
+    scrollbar-background: $page;
+    padding: 0 1;
 }
 #periods:focus, #preview-pane:focus {
-    border: double $cyan;
-    border-title-color: $cyan;
+    border: double $label;
+    border-title-color: $label;
 }
 #periods {
-    width: 21;
-    height: 100%;
+    height: 1fr;
     border-title-align: center;
-    margin-right: 1;
-    padding: 0 1;
 }
 #periods > .option-list--option-highlighted {
-    background: $violet;
-    color: $ink;
+    background: $cursor;
+    color: $inverse;
     text-style: bold;
 }
-#periods:focus > .option-list--option-highlighted {
-    background: $cyan;
-    color: $ink;
+#periods > .option-list--option-hover {
+    text-style: underline;
 }
-#preview-pane {
-    width: 1fr;
-    padding: 0 1;
+#summary { height: auto; }
+#recipient {
+    height: 1;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
+#preview-pane { height: 1fr; }
 #actions, .choices {
     height: auto;
     align-horizontal: center;
 }
-#actions Button {
-    margin: 0;
-}
-#correct, #reconcile {
-    display: none;
+#actions {
+    column-span: 2;
+    height: 100%;
+    align-vertical: middle;
 }
 Button {
-    background: #343c66;
-    color: $paper;
-    border: tall #495487;
+    background: $page;
+    color: $ink;
+    border: tall $edge;
     margin: 0 1;
     text-style: bold;
 }
 Button.-primary {
-    background: $violet;
-    border: tall #9071d8;
-    color: $ink;
+    background: $cursor;
+    border: tall $edge;
+    color: $inverse;
 }
 Button:disabled {
-    background: $arcade-panel;
-    border: tall #292f51;
-    color: #a1accf;
+    background: $page;
+    border: tall $edge;
+    color: $ink;
+    text-style: dim;
     opacity: 1;
 }
 Button:focus, Button:hover:enabled {
-    background: $cyan;
-    border: tall #46a5ce;
-    color: $ink;
+    background: $ink;
+    border: tall $label;
+    color: $page;
     text-style: bold underline;
 }
-#keys {
-    background: $arcade-panel;
-    color: $cyan;
-    text-align: center;
-}
-#documents {
-    height: 1;
-    margin: 0 1;
-}
-#document-status {
-    width: 1fr;
-    content-align: center middle;
-}
-#receipt {
+#actions Button, #receipt {
     height: 1;
     min-height: 1;
+    min-width: 0;
     border: none;
-    margin: 0;
+    padding: 0;
+    margin: 0 1 0 0;
 }
-#receipt-error, #sol-error {
-    color: #ff889e;
+#correct, #reconcile { display: none; }
+#keys { width: 1fr; text-align: center; }
+#footer {
+    height: 1;
+    background: $page;
+    color: $ink;
 }
-#source:focus, #amount:focus {
-    border: tall $cyan;
+#receipt { margin: 0; }
+#receipt-error, #sol-error { color: $failure; }
+#source, #amount {
+    background: $page;
+    color: $ink;
+    border: tall $edge;
 }
-ReceiptDialog .choices Button {
-    min-width: 14;
-}
+#source:focus, #amount:focus { border: tall $label; }
+Input > .input--placeholder { color: $label; }
+ReceiptDialog .choices Button { min-width: 14; }
 SolDialog Button, #assist-sol {
     width: 100%;
     margin: 0;
 }
 ConfirmDelivery, ReceiptDialog, SolDialog {
-    background: $ink 80%;
+    background: $desk 80%;
     align: center middle;
 }
 #confirmation {
@@ -139,13 +148,93 @@ ConfirmDelivery, ReceiptDialog, SolDialog {
     height: auto;
     max-height: 100%;
     padding: 1 2;
-    border: double $violet;
-    border-subtitle-color: $cyan;
+    border: double $edge;
+    border-subtitle-color: $label;
 }
-.choices {
-    margin-top: 1;
+.choices { margin-top: 1; }
+#confirmation Vertical Button { width: 100%; margin: 0; }
+ThemePicker {
+    background: transparent;
+    align: center bottom;
 }
-#confirmation Vertical Button {
-    width: 100%;
-    margin: 0;
+#theme-options {
+    height: 2;
+    background: $cursor;
+    color: $inverse;
+    text-align: center;
 }
+
+/* Two parchment leaves and a bound spine. */
+.-theme-GRIMOIRE #banner, .-theme-GRIMOIRE #footer {
+    background: $desk;
+    color: #ECD6A4;
+}
+.-theme-GRIMOIRE #envelope { color: #EAB465; }
+.-theme-GRIMOIRE #desk {
+    max-width: 122;
+    border: heavy $edge;
+    grid-rows: 1fr 2;
+}
+.-theme-GRIMOIRE .wide #desk { grid-columns: 33 1fr; }
+.-theme-GRIMOIRE #index {
+    border-right: thick $edge;
+    align-vertical: middle;
+}
+.-theme-GRIMOIRE #periods { height: 14; }
+.-theme-GRIMOIRE .wide #periods { padding: 0 5; }
+.-theme-GRIMOIRE #seal {
+    color: $label;
+    text-align: right;
+    padding-right: 4;
+}
+.-theme-GRIMOIRE .wide #preview-pane { padding: 1 3; }
+
+/* JRPG portrait and vertical command menu. */
+.-theme-QUEST #desk {
+    grid-columns: 27 1fr;
+    grid-rows: 1fr 5;
+}
+.-theme-QUEST .wide #desk { grid-columns: 39 1fr; }
+.-theme-QUEST #hero {
+    background: $desk;
+    height: 1fr;
+    content-align: center middle;
+    border: double $label;
+}
+.-theme-QUEST #periods { height: 4; }
+.-theme-QUEST #detail { row-span: 2; }
+.-theme-QUEST #actions {
+    column-span: 1;
+    layout: vertical;
+    align: center middle;
+}
+.-theme-QUEST #actions Button { width: 100%; margin: 0; }
+.-theme-QUEST #preview-pane, .-theme-QUEST #summary { border: double $edge; }
+.-theme-QUEST #preview-pane:focus { border: double $label; }
+
+/* File manager and LCD. */
+.-theme-COMMAND #banner, .-theme-COMMAND #title, .-theme-COMMAND #mode,
+.-theme-POCKET #banner, .-theme-POCKET #title, .-theme-POCKET #mode { height: 1; }
+.-theme-COMMAND #envelope, .-theme-POCKET #envelope { display: none; }
+.-theme-COMMAND #banner, .-theme-COMMAND #footer {
+    color: #000000;
+    background: #AAAAAA;
+}
+.-theme-COMMAND #desk { max-width: 150; grid-rows: 1fr 1; }
+.-theme-COMMAND #periods, .-theme-COMMAND #preview-pane { border: double $edge; }
+.-theme-COMMAND #periods:focus, .-theme-COMMAND #preview-pane:focus { border: double #FFFF55; }
+.-theme-POCKET #desk {
+    max-width: 92;
+    max-height: 28;
+    border: heavy $ink;
+    grid-size: 1 3;
+    grid-columns: 1fr;
+    grid-rows: 3 1fr 2;
+}
+.-theme-POCKET #periods { padding: 0; width: 24; }
+.-theme-POCKET #index { align-horizontal: center; }
+.-theme-POCKET #actions { column-span: 1; }
+.-theme-POCKET #tabs { background: #8BAC0F; }
+.-theme-POCKET #pocket-card { text-align: left; width: auto; }
+.-theme-POCKET #preview-pane { align: center middle; }
+.-theme-POCKET #preview-pane:focus { align: left top; }
