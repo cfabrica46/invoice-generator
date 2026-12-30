@@ -50,6 +50,7 @@ class SolDownload:
         self.module = ""
         self.guid: str | None = None
         self.multiple = False
+        self.requested_number: str | None = None
         self.completed = asyncio.get_running_loop().create_future()
 
     async def listen(self) -> None:
@@ -82,6 +83,25 @@ class SolDownload:
         elif event["state"] == "canceled":
             self.completed.set_result(None)
 
+    async def _detail_number(self) -> str:
+        text = await self.page.locator("body").inner_text()
+        numbers = set(re.findall(r"\b(E\d{3})\s*-\s*(\d+)\b", text))
+        if len(numbers) != 1 or await self.page.locator("#btnEmitir").is_visible():
+            raise InvoiceError("No se pudo identificar un único recibo emitido en SOL.")
+        return "-".join(numbers.pop())
+
+    async def request_pdf(self) -> None:
+        if self.module != CONSULTATION or not _official(self.page.url, CONSULTATION):
+            raise InvoiceError("Abre el detalle en la consulta de emitidos de SOL.")
+        button = self.page.get_by_text(
+            re.compile(r"^\s*Descargar\s+en\s+Formato\s+PDF\s*$", re.I)
+        ).filter(visible=True)
+        if await button.count() != 1:
+            raise InvoiceError("Abre un recibo por su número y deja visible la opción de descarga PDF.")
+        self.requested_number = await self._detail_number()
+        if not self.guid:
+            await button.click(timeout=5000)
+
     async def receipt(self, draft: Draft | None = None) -> Receipt:
         if self.module != (ISSUANCE if draft else CONSULTATION):
             raise InvoiceError("La descarga no corresponde al paso actual de SOL.")
@@ -91,12 +111,10 @@ class SolDownload:
             raise InvoiceError("No se confirmó la descarga en Chrome.") from None
         if not path or self.page.is_closed() or not _official(self.page.url, self.module):
             raise InvoiceError("No se pudo verificar la descarga en SOL.")
-        text = await self.page.locator("body").inner_text()
-        numbers = set(re.findall(r"\b(E\d{3})\s*-\s*(\d+)\b", text))
-        preview = await self.page.locator("#btnEmitir").is_visible()
-        if self.multiple or len(numbers) != 1 or preview:
+        number = await self._detail_number()
+        if self.multiple or (self.requested_number and number != self.requested_number):
             raise InvoiceError("No se pudo identificar un único recibo emitido en SOL.")
         receipt = read_receipt(Path(path))
-        if receipt.number != "-".join(numbers.pop()) or (draft and not draft.matches(receipt)):
+        if receipt.number != number or (draft and not draft.matches(receipt)):
             raise InvoiceError("El PDF no coincide con el recibo de SOL o el borrador revisado.")
         return receipt

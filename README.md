@@ -165,6 +165,21 @@ directorio de salida configurado. No reemplaza archivos ni adjunta el RHE
 al correo de la factura. La importación guarda el archivo incluso si el
 envío de correo está en modo simulación.
 
+### Recuperar un RHE emitido desde SOL
+
+Si falta el PDF local, no necesitas la descarga anterior ni conocer su ruta.
+Con Chrome y Playwright instalados:
+
+1. Selecciona el mes del servicio y pulsa **R → Recuperar RHE emitido en SUNAT SOL**.
+2. Inicia sesión en Chrome y revisa los emitidos. Abre el número del recibo
+   correcto en la misma pestaña y deja visible **Descargar en Formato PDF**.
+3. Vuelve a la TUI y pulsa **Descargar PDF del detalle**. La TUI solicita la
+   descarga en Chrome y comprueba que el número del PDF coincide con el detalle.
+4. Verifica receptor, fecha, importe y período. Pulsa **Archivar** para guardar
+   el original. Si no corresponde ningún resultado, revisa todas las páginas y
+   pulsa **Revisé: ninguno corresponde** para avanzar al siguiente tramo o
+   terminar la consulta. Esta opción nunca prepara un borrador.
+
 ### Consultar en SOL y preparar el RHE
 
 Se necesita Google Chrome y Playwright (`.venv/bin/python -m pip install -r requirements.txt`).
@@ -196,7 +211,10 @@ original. La TUI comprueba el número y, si se preparó un borrador, también
 la fecha, receptor, moneda e importe. Solo **Archivar** copia el PDF al mes
 que confirmes. Si cancelas, puedes importar la descarga después.
 
-Si no aparece la confirmación, hay varias descargas o se cierra Chrome,
+Si Chrome termina la descarga tras emitir y la TUI sigue esperando, pulsa
+**Ya descargué el PDF · Cerrar Chrome e importar**. Pega la ruta del PDF
+y pulsa **Enter** para revisar el recibo antes de archivarlo.
+Si hay varias descargas o se cierra Chrome,
 usa **Importar PDF** con el archivo correcto. Si no lo tienes, busca el
 comprobante desde **Consulta de emisores**. No emitas otro por un fallo de
 descarga.

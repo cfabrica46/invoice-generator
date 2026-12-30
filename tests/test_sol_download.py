@@ -21,7 +21,8 @@ from invoice_generator.tui import ConfirmDelivery, InvoicePreviewApp
 from invoice_generator.tui_themes import THEMES
 
 
-def test_download_in_chrome_after_simulated_issuance(tmp_path, receipt_pdf):
+@pytest.mark.parametrize("module", [ISSUANCE, CONSULTATION])
+def test_download_in_chrome(tmp_path, receipt_pdf, module):
     pdf = receipt_pdf().read_bytes()
     downloads = tmp_path / "downloads"
     downloads.mkdir()
@@ -31,7 +32,7 @@ def test_download_in_chrome_after_simulated_issuance(tmp_path, receipt_pdf):
         "download": {"default_directory": str(downloads)}
     }))
     draft = Draft(date(2026, 12, 15), "Cliente [A] de prueba", "USD", Decimal("1000.25"))
-    url = "https://ww1.sunat.gob.pe" + ISSUANCE
+    url = "https://ww1.sunat.gob.pe" + module
 
     async def intercept(route):
         if urlsplit(route.request.url).query == "pdf":
@@ -41,7 +42,7 @@ def test_download_in_chrome_after_simulated_issuance(tmp_path, receipt_pdf):
         else:
             await route.fulfill(content_type="text/html", body="""
                 <button id="btnEmitir" onclick="this.hidden=true;detail.hidden=false">Simular</button>
-                <div id="detail" hidden>Nro: E001 - 82 <a href="?pdf">PDF</a></div>
+                <div id="detail" hidden>Nro: E001 - 82 <a href="?pdf">Descargar en Formato PDF</a></div>
             """)
 
     async def check():
@@ -60,12 +61,19 @@ def test_download_in_chrome_after_simulated_issuance(tmp_path, receipt_pdf):
             capture = SolDownload(page, started.set)
             await capture.listen()
             await page.goto(url)
-            capture.module = ISSUANCE
+            capture.module = module
             assert not started.is_set()
+            if module == CONSULTATION:
+                with pytest.raises(InvoiceError, match="Abre un recibo"):
+                    await capture.request_pdf()
             await page.get_by_text("Simular").click()
-            await page.get_by_text("PDF", exact=True).click()
+            if module == CONSULTATION:
+                await capture.request_pdf()
+                assert capture.requested_number == "E001-82"
+            else:
+                await page.get_by_text("Descargar en Formato PDF").click()
             await asyncio.wait_for(started.wait(), 5)
-            receipt = await asyncio.wait_for(capture.receipt(draft), 5)
+            receipt = await asyncio.wait_for(capture.receipt(draft if module == ISSUANCE else None), 5)
             await context.close()
             assert receipt.content == pdf == (downloads / "synthetic.pdf").read_bytes()
 
@@ -139,6 +147,57 @@ def test_capture_rejects_another_number_or_draft(receipt_pdf):
     asyncio.run(check())
 
 
+def test_recover_only_without_draft_or_local_pdf(tmp_path, receipt_pdf, monkeypatch):
+    path = tmp_path / "config.toml"
+    path.write_text((Path(__file__).parents[1] / "config.example.toml").read_text())
+    config, email = load_preview_config(path)
+    period = BillingPeriod(2026, 11)
+    target = receipt_path(config, period)
+    source = receipt_pdf()
+    today = date(2026, 12, 15)
+
+    @asynccontextmanager
+    async def open_sol():
+        yield TestPage()
+
+    async def search(page, start, end):
+        assert (start, end) == (period.start, today)
+
+    async def listen(self):
+        self.frame_id = "main"
+
+    async def request_pdf(self):
+        self._begin(dict(frameId="main", guid="A", url=self.page.url, suggestedFilename="rhe.pdf"))
+        self._progress(dict(guid="A", state="completed", filePath=str(source)))
+
+    monkeypatch.setattr(sol_tui, "open_sol", open_sol)
+    monkeypatch.setattr(sol_tui, "search_receipts", search)
+    monkeypatch.setattr(SolDownload, "listen", listen)
+    monkeypatch.setattr(SolDownload, "request_pdf", request_pdf)
+    monkeypatch.setattr(sol_tui, "today_in_peru", lambda: today)
+    monkeypatch.setattr("invoice_generator.tui.today_in_peru", lambda: today)
+
+    async def check():
+        app = InvoicePreviewApp(config, email, period, DeliveryLog(tmp_path / "log.sqlite3"), config_path=path)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("r")
+            await pilot.click("#recover-sol")
+            await pilot.click("#reviewed")
+            assert "Consulta terminada" in str(app.screen.query_one("#sol-status").render())
+            assert not app.screen.query_one("#amount").display
+            await pilot.press("escape")
+            await pilot.click("#recover-sol")
+            await pilot.click("#download")
+            assert isinstance(app.screen, ConfirmDelivery)
+            assert not target.exists()
+            await pilot.press("tab", "enter")
+            assert target.read_bytes() == source.read_bytes()
+            await pilot.press("r")
+            assert not app.screen.query("#recover-sol")
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("size", [(80, 24), (120, 36)])
 @pytest.mark.parametrize("after_draft", [False, True])
 @pytest.mark.parametrize("theme", THEMES)
@@ -184,6 +243,19 @@ def test_capture_requires_confirmation_in_tui(tmp_path, receipt_pdf, monkeypatch
         async with app.run_test(size=size) as pilot:
             assert app.theme == theme
             await pilot.press("r")
+            if after_draft:
+                await pilot.click("#assist-sol")
+                await pilot.click("#reviewed")
+                app.screen.query_one("#amount").value = "1000.25"
+                await pilot.click("#draft")
+                assert captures[-1].guid is None
+                await pilot.click("#manual")
+                assert app.focused.id == "source"
+                app.focused.value = str(source)
+                await pilot.press("enter")
+                assert isinstance(app.screen, ConfirmDelivery)
+                assert not target.exists()
+                await pilot.press("escape")
             for cancel in (True, False):
                 await pilot.click("#assist-sol")
                 capture = captures[-1]

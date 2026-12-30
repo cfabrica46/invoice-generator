@@ -24,11 +24,14 @@ from .sol_download import Draft, SolDownload
 class SolDialog(ModalScreen[Receipt | None]):
     BINDINGS = [Binding("escape", "cancel", "Cerrar Chrome")]
 
-    def __init__(self, period: BillingPeriod, config_path: Path, target: Path):
+    def __init__(self, period: BillingPeriod, config_path: Path, target: Path, *,
+                 recover_only: bool = False):
         super().__init__()
         self.period = period
         self.config_path = config_path
         self.target = target
+        self.recover_only = recover_only
+        self.request_pdf = False
         self.advance = asyncio.Event()
 
     def compose(self) -> ComposeResult:
@@ -40,11 +43,13 @@ class SolDialog(ModalScreen[Receipt | None]):
             yield Input(id="amount", placeholder="Honorarios · Ej. 1234.50")
             yield Static(id="sol-error", markup=False)
             yield Button("Cancelar y cerrar Chrome", id="cancel")
+            yield Button("Descargar PDF del detalle", id="download")
             yield Button("Revisé: ninguno corresponde", id="reviewed", variant="primary")
             yield Button("Preparar hasta Preliminar", id="draft", variant="primary")
+            yield Button("Ya descargué el PDF · Cerrar Chrome e importar", id="manual")
 
     def on_mount(self) -> None:
-        for selector in ("#amount", "#reviewed", "#draft"):
+        for selector in ("#amount", "#reviewed", "#draft", "#manual", "#download"):
             self.query_one(selector).display = False
         self.query_one("#cancel").focus()
         self._assist()
@@ -54,7 +59,7 @@ class SolDialog(ModalScreen[Receipt | None]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        if event.button.id == "cancel":
+        if event.button.id in ("cancel", "manual"):
             self.action_cancel()
             return
         if event.button.id == "draft":
@@ -64,6 +69,7 @@ class SolDialog(ModalScreen[Receipt | None]):
                 self.query_one("#sol-error", Static).update(str(error))
                 self.query_one("#amount").focus()
                 return
+        self.request_pdf = event.button.id == "download"
         event.button.display = False
         self.query_one("#cancel").focus()
         self.advance.set()
@@ -75,12 +81,39 @@ class SolDialog(ModalScreen[Receipt | None]):
 
     async def _capture(self, download: SolDownload, draft: Draft | None = None) -> None:
         self.query_one("#reviewed").display = False
+        self.query_one("#download").display = False
+        self.query_one("#manual").display = False
         self.query_one("#sol-status", Static).update(
             "Verificando el PDF de SOL… Si falla, importa la descarga manualmente "
             "o recupera el recibo en Consulta de emisores. No vuelvas a emitir."
         )
         receipt = await download.receipt(draft)
         self.dismiss(receipt)
+
+    async def _review_results(self, download: SolDownload) -> None:
+        error = self.query_one("#sol-error", Static)
+        while not download.guid and not download.page.is_closed():
+            self.query_one("#download").display = self.recover_only
+            await self._wait_for("#reviewed")
+            self.query_one("#download").display = False
+            self.query_one("#reviewed").display = False
+            error.update("")
+            if download.guid or download.page.is_closed() or not self.request_pdf:
+                return
+            try:
+                await download.request_pdf()
+            except InvoiceError as exc:
+                error.update(str(exc))
+                continue
+            self.advance.clear()
+            if not download.guid and not download.page.is_closed():
+                try:
+                    await asyncio.wait_for(self.advance.wait(), timeout=15)
+                except TimeoutError:
+                    raise InvoiceError(
+                        "No se detectó la descarga. Si Chrome guardó el PDF, impórtalo manualmente."
+                    ) from None
+            return
 
     @work
     async def _assist(self) -> None:
@@ -100,15 +133,22 @@ class SolDialog(ModalScreen[Receipt | None]):
                             "en Chrome. Si no se rellenan los datos, inicia sesión manualmente."
                         )
                         await search_receipts(page, start, end)
-                        status.update(
-                            f"{dates}\nRevisa todas las páginas de resultados en Chrome. "
-                            "La fecha de emisión no determina el mes del servicio.\n\n"
-                            "Si ya existe, abre el número y descarga el PDF. "
-                            "Espera la confirmación en la TUI. "
-                            "Si tienes dudas, cancela."
-                        )
+                        if self.recover_only:
+                            status.update(
+                                f"{dates}\nRevisa los resultados en Chrome. Abre el número del "
+                                "recibo y vuelve aquí para descargar su PDF. Si no corresponde "
+                                "ninguno, revisa todas las páginas antes de continuar."
+                            )
+                        else:
+                            status.update(
+                                f"{dates}\nRevisa todas las páginas de resultados en Chrome. "
+                                "La fecha de emisión no determina el mes del servicio.\n\n"
+                                "Si ya existe, abre el número y descarga el PDF. "
+                                "Espera la confirmación en la TUI. "
+                                "Si tienes dudas, cancela."
+                            )
                         download.module = CONSULTATION
-                        await self._wait_for("#reviewed")
+                        await self._review_results(download)
                         if download.guid:
                             await self._capture(download)
                             return
@@ -116,6 +156,10 @@ class SolDialog(ModalScreen[Receipt | None]):
                         if page.is_closed():
                             raise InvoiceError("Se cerró Chrome. Vuelve a consultar en SOL.")
 
+                    if self.recover_only:
+                        status.update("Consulta terminada sin seleccionar un RHE. No se archivó ningún PDF.")
+                        self.query_one("#cancel", Button).label = "Volver"
+                        return
                     try:
                         settings = load_rhe_config(self.config_path)
                     except InvoiceError as exc:
@@ -146,14 +190,13 @@ class SolDialog(ModalScreen[Receipt | None]):
                     )
                     await prepare_draft(page, settings, self.amount, today)
                     status.update(
-                        "Preliminar abierta en Chrome. Revisa los datos y decide en SOL. "
-                        "Si emites, descarga el PDF allí y espera la confirmación en la TUI. "
-                        "Si se interrumpe, consulta los emitidos antes de repetir."
+                        "Preliminar abierta en Chrome. Revisa los datos. Si emites, descarga el PDF en esa pestaña. "
+                        "Si Chrome terminó la descarga y sigues viendo este mensaje, "
+                        "pulsa «Ya descargué el PDF» y pega la ruta. No vuelvas a emitir."
                     )
                     self.query_one("#cancel", Button).label = "Cerrar Chrome y volver"
-                    self.advance.clear()
                     download.module = ISSUANCE
-                    await self.advance.wait()
+                    await self._wait_for("#manual")
                     if download.guid:
                         draft = Draft(today, settings.recipient, settings.currency, self.amount)
                         await self._capture(download, draft)

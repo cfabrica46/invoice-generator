@@ -138,6 +138,8 @@ class ReceiptDialog(ModalScreen[bool]):
                 if self.period.start > today_in_peru():
                     yield Static("SOL no permite consultar fechas futuras.")
                 else:
+                    if not lexists(self.target):
+                        yield Button("Recuperar RHE emitido en SUNAT SOL", id="recover-sol")
                     yield Button("SUNAT SOL real · Consultar PDF / preparar RHE", id="assist-sol")
 
     def on_mount(self) -> None:
@@ -174,9 +176,11 @@ class ReceiptDialog(ModalScreen[bool]):
             url = "https://www.sunat.gob.pe/ol-ti-itrheopciones/RHESunat.htm"
             if not webbrowser.open(url):
                 self.query_one("#receipt-error", Static).update(f"Abre en tu navegador: {url}")
-        elif event.button.id == "assist-sol":
+        elif event.button.id in ("assist-sol", "recover-sol"):
             self.app.push_screen(
-                SolDialog(self.period, self.config_path, self.target), self._confirm_receipt
+                SolDialog(self.period, self.config_path, self.target,
+                          recover_only=event.button.id == "recover-sol"),
+                self._confirm_receipt,
             )
         else:
             self._review()
@@ -199,6 +203,7 @@ class ReceiptDialog(ModalScreen[bool]):
 
     def _confirm_receipt(self, receipt: Receipt | None) -> None:
         if receipt is None:
+            self.query_one("#source", Input).focus()
             return
         prompt = (
             f"¿Archivar para el servicio de {self.period.month_name} ({self.period})?\n"

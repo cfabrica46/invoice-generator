@@ -59,6 +59,10 @@ los [controles de API de Workspace](https://support.google.com/a/answer/7281227)
   existente en SOL y con una emisión simulada. El archivado conserva los
   bytes originales y requiere confirmar el período.
 
-**Único pendiente del flujo RHE:** durante la próxima emisión mensual que
-corresponda, verificar que, tras pulsar **Emitir** en SOL, la TUI capture
-únicamente el PDF del nuevo recibo y lo archive al confirmar el período.
+**Recuperación sin emitir:** búsqueda y descarga desde el detalle de un RHE
+probadas con datos sintéticos. Falta validar el nuevo botón de descarga en SOL.
+
+**Captura tras emitir:** en la prueba real Chrome descargó el PDF, pero la TUI
+siguió esperando. Se archivó la descarga local y se verificó la copia byte a
+byte. Queda diagnosticar la detección y validarla en la próxima emisión mensual
+que corresponda.
